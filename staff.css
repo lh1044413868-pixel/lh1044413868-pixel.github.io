@@ -84,6 +84,9 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 }
 #voiceScroll{overflow:auto;min-height:0;position:relative;-webkit-overflow-scrolling:touch;padding:16px 20px}
 #micBtn.recording{background:var(--r)}
+#micBtn.recording #micLabel{font-variant-numeric:tabular-nums}
+#voiceHint.ending{color:var(--r);font-weight:700}
+#retryAudio{margin:6px 0;min-height:46px;width:100%;border-radius:9px;color:var(--g);background:var(--soft);font-weight:700}
 #micBtn .icon{width:24px;height:24px}
 #voiceHint,#voicePrivacy{margin:8px 0 12px;font-size:14px;line-height:1.5;color:var(--mute)}
 #voicePrivacy{margin-bottom:0}

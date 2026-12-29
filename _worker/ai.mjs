@@ -1,4 +1,7 @@
 import spoken from '../spoken.js';
+import limits from '../voice-limits.js';
+
+const maxActions = 60;
 
 // Only menu identities and option labels cross the AI boundary. Pricing stays in the till.
 function catalog(menu) {
@@ -120,7 +123,7 @@ function format(dishes) {
     zh: note, en: note
   });
   return { name: 'order_changes', type: 'json_schema', strict: true, schema: object({
-    actions: { type: 'array', maxItems: 20, items: action },
+    actions: { type: 'array', maxItems: maxActions, items: action },
     unmatched: { type: 'array', maxItems: 20, items: note }
   }) };
 }
@@ -169,7 +172,7 @@ function spokenOption(dish, quote, text) {
 // Always check relationships that the schema cannot express, including partially split lines.
 function validate(result, dishes, lines, text) {
   const { actions, unmatched } = result || {};
-  if (!Array.isArray(actions) || actions.length > 20 || !Array.isArray(unmatched) ||
+  if (!Array.isArray(actions) || actions.length > maxActions || !Array.isArray(unmatched) ||
       unmatched.length > 20 || unmatched.some(s => typeof s !== 'string' || !s.trim() || s.length > 160)) invalid();
   const left = lines.map(l => l.n);
   const names = new Set(), notes = [];
@@ -256,12 +259,23 @@ export async function understand({ key, menu, lines = [], text, audio }) {
     form.set('file', audio, 'order.' + ext);
     form.set('model', 'gpt-transcribe');
     form.set('prompt', '中餐外卖，普通话、粤语、英语可混用。逐字保留听见的菜名简称、份数、大小、配菜和备注。店内有两个中英混说的词「七 five」和「分 five」，仅听到时这样拼写。注意区分 fries with cheese、cheese fries 和 cheese steak。调料常连说 salt, pepper, ketchup（盐、胡椒、番茄酱）。听清每个词，保留不要、少放、多放、另放和英文原词。不要翻译、猜测或补充。没有人声时留空。');
-    const transcript = await request(key, 'audio/transcriptions', form, 18000);
+    const transcript = await request(key, 'audio/transcriptions', form, limits.transcribeMs);
     text = transcript?.text;
   }
-  if (typeof text !== 'string' || !text.trim() || text.length > 1200) fail(422, audio ? 'ai_audio' : 'ai_invalid');
+  if (typeof text !== 'string' || !text.trim() || text.length > limits.textChars) fail(422, audio ? 'ai_audio' : 'ai_invalid');
   const rawText = text.trim();
-  text = spoken.normalize(rawText);
+  try {
+    return await parseOrder(key, menu, lines, rawText);
+  } catch (error) {
+    // Recover this request's transcript if only the menu parsing step failed.
+    // The client can reuse the text without uploading the recording again.
+    if (audio && error.code) error.transcript = rawText;
+    throw error;
+  }
+}
+
+async function parseOrder(key, menu, lines, rawText) {
+  const text = spoken.normalize(rawText);
   const transcript = text === rawText ? {text} : {text, rawText};
   const onlySeasoning = justSeasoning(text);
   if (onlySeasoning && lines.length !== 1) {
@@ -271,12 +285,12 @@ export async function understand({ key, menu, lines = [], text, audio }) {
   const mixedFries = /[七分][^\S\r\n]*five(?=\b|\d+[份个])/i.test(text);
   const current = lines.map(({ en, zh, opt, n, note }, target) => ({ target, en, zh, opt, n, note }));
   const data = await request(key, 'responses', JSON.stringify({
-    model: 'gpt-5.4-mini', reasoning: { effort: 'none' }, store: false, max_output_tokens: 2400,
+    model: 'gpt-5.4-mini', reasoning: { effort: 'none' }, store: false, max_output_tokens: 6400,
     instructions: instructions + list + (mixedFries ? friesRules : '') +
       (condiments.test(text) ? seasoningRules : '') + (cheeseFries.test(text) ? cheeseFriesRules : ''),
     input: JSON.stringify({ text, lines: current }),
     text: { format: format(dishes) }
-  }), 24000);
+  }), limits.parseMs);
   const result = validate(readResult(data), dishes, lines, text);
   if (onlySeasoning) {
     for (const a of result.actions) {

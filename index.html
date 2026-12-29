@@ -92,7 +92,7 @@ html,body,button,input,.dish,.cats{touch-action:manipulation}
 body{-webkit-user-select:none;user-select:none}
 input{-webkit-user-select:text;user-select:text}
 </style>
-<link rel="stylesheet" href="staff.css?v=3">
+<link rel="stylesheet" href="staff.css?v=4">
 <link rel="stylesheet" href="seasoning.css">
 <link rel="stylesheet" href="review.css">
 <link rel="stylesheet" href="word-picker.css">
@@ -174,14 +174,15 @@ input{-webkit-user-select:text;user-select:text}
         <svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v4m-4 0h8"/></svg>
         <span id="micLabel">开始录音</span>
       </button>
-      <p id="voiceHint">说完再点一次，最长 35 秒。也可以用键盘听写。</p>
-      <textarea id="voiceText" rows="2" maxlength="1200" placeholder="例如，两份大牛炒饭，其中一份不要葱，再来一份小云吞汤" aria-label="点单内容，可输入或听写"></textarea>
+      <p id="voiceHint">说完再点一次停止录音。也可以用键盘听写。</p>
+      <textarea id="voiceText" rows="2" placeholder="例如，两份大牛炒饭，其中一份不要葱，再来一份小云吞汤" aria-label="点单内容，可输入或听写"></textarea>
       <div class="voice-tools">
         <button id="localBtn">本机匹配</button>
         <button id="parseBtn">识别文字</button>
       </div>
       </div>
       <p id="voiceStatus" role="status"></p>
+      <button id="retryAudio" type="button" hidden>重试这段录音</button>
       <div id="heardChange" hidden>
         <div id="heardInfo"></div>
         <button id="swapSauce" type="button" hidden></button>
@@ -231,9 +232,10 @@ input{-webkit-user-select:text;user-select:text}
 <script src="words.js?v=3"></script>
 <script src="word-sync.js"></script>
 <script src="word-picker.js?v=3"></script>
-<script src="recorder.js"></script>
+<script src="voice-limits.js"></script>
+<script src="recorder.js?v=4"></script>
 <script src="review.js?v=3"></script>
 <script src="till.js?v=3"></script>
-<script src="staff.js?v=3"></script>
+<script src="staff.js?v=4"></script>
 </body>
 </html>

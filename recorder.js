@@ -1,7 +1,8 @@
 /* Start directly from a tap. Audio stays in memory until the caller receives it. */
 (function (win) {
   'use strict';
-  var LIMIT = 35, MAX_BYTES = 3 * 1024 * 1024, RATE = 16000;
+  var limits = win.WcwVoiceLimits;
+  var LIMIT = limits.seconds, MAX_BYTES = limits.audioBytes, RATE = limits.wavRate;
   var UNSUPPORTED = '此浏览器不能录音，请用 Safari 或 Chrome 打开，或用键盘听写。';
   var INTERRUPTED = '录音已中断，请重新录音。';
   var EMPTY = '没有录到声音，请再试一次。';
@@ -123,7 +124,7 @@
       if (recorder) {
         // stop fires after the final dataavailable event. Release even if
         // the browser never finishes encoding.
-        timer = setTimeout(interrupt, 3000);
+        timer = setTimeout(interrupt, 10000);
         try { recorder.stop(); } catch (error) { interrupt(); }
       } else {
         var blob = pcm.wav();

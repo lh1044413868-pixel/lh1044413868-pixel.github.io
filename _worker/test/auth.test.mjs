@@ -6,6 +6,7 @@ import { randomInt } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
+import limits from '../../voice-limits.js';
 const base = new URL('../', import.meta.url);
 const require = createRequire(new URL('package.json', base));
 const config = JSON.parse(readFileSync(new URL('wrangler.jsonc', base), 'utf8'));
@@ -322,17 +323,17 @@ test('malformed text, excessive length and non-audio rejected before mock AI', a
   const { token } = await issue();
   for (const body of [
     { text: ' ', lines: [] },
-    { text: '菜'.repeat(1201), lines: [] },
+    { text: '菜'.repeat(limits.textChars+1), lines: [] },
     { text: 'x'.repeat(128 * 1024), lines: [] },
     { text: '牛炒饭', lines: 'bad' },
     audioFile('text/plain', 'note.txt', 'not audio'),
-    audioFile('audio/wav', 'sample.wav', new Uint8Array(3200000))
+    audioFile('audio/wav', 'sample.wav', new Uint8Array(limits.audioBytes+1))
   ]) {
     fail(await call('order', { token, body }), [400, 413, 415, 422]);
   }
   assert.deepEqual(out, []);
 });
-test('typed and recorded orders reach local mocks, no private fields, transcription precedes parsing', async (t) => {
+test('a full five-minute iPad recording reaches transcription before parsing, with no private fields', async (t) => {
   const { call, issue, out } = fixture(t);
   const { token } = await issue();
   const body = {
@@ -346,7 +347,8 @@ test('typed and recorded orders reach local mocks, no private fields, transcript
   const result = await call('order', { token, body });
   assert.equal(result.status, 200, result.data.error);
   assert.deepEqual(result.data.actions, [item]);
-  const wav = Buffer.alloc(32044);
+  const wav = Buffer.alloc(44 + 32000 * limits.seconds);
+  assert.equal(wav.length, 9600044);
   wav.write('RIFF');
   wav.writeUInt32LE(wav.length - 8, 4);
   wav.write('WAVEfmt ', 8);
@@ -358,7 +360,7 @@ test('typed and recorded orders reach local mocks, no private fields, transcript
   wav.writeUInt16LE(2, 32);
   wav.writeUInt16LE(16, 34);
   wav.write('data', 36);
-  wav.writeUInt32LE(32000, 40);
+  wav.writeUInt32LE(wav.length - 44, 40);
   const audio = await call('order', { token, body: audioFile('audio/wav', 'order.wav', wav) });
   assert.equal(audio.status, 200, audio.data.error);
   assert.equal(audio.data.text, ticket.text);

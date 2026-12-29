@@ -10,6 +10,9 @@
   var text = $('voiceText');
   var mic = $('micBtn');
   var voice = $('voiceSheet');
+  var limits = window.WcwVoiceLimits;
+  var retryClip = null;
+  text.maxLength = limits.textChars;
 
   function $(id) { return document.getElementById(id); }
   function hide(el, hidden) { el.hidden = hidden; }
@@ -35,16 +38,18 @@
     var xhr = new XMLHttpRequest();
     var form = data instanceof FormData;
     xhr.open('POST', api + route);
-    xhr.timeout = route === 'order' ? 55000 : route === 'words' ? 6500 : 12000;
+    xhr.timeout = route === 'order' ? (form ? limits.transcribeMs + limits.parseMs + 45000 : limits.parseMs + 10000) :
+      route === 'words' ? 6500 : 12000;
     if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token);
     if (!form) xhr.setRequestHeader('Content-Type', 'application/json');
     xhr.onload = function () {
       var body;
       try { body = JSON.parse(xhr.responseText); } catch (e) {}
       if (xhr.status === 200 && body) callback(null, body);
-      else callback(xhr.status === 401 && route !== 'login' ? 'expired' : (body && body.error) || 'unavailable');
+      else callback(xhr.status === 401 && route !== 'login' ? 'expired' : (body && body.error) || 'unavailable', body);
     };
-    xhr.onerror = xhr.ontimeout = function () { callback('network'); };
+    xhr.onerror = function () { callback('network'); };
+    xhr.ontimeout = function () { callback(route === 'order' ? 'ai_timeout' : 'network'); };
     xhr.send(form ? data : JSON.stringify(data));
     return xhr;
   }
@@ -209,6 +214,8 @@
   }
   function resetProposal() {
     pending = proposal = learning = heard = null;
+    retryClip = null;
+    hide($('retryAudio'), true);
     $('wordHint').textContent = '';
     hide($('wordHint'), true);
     hide($('heardChange'), true);
@@ -230,8 +237,11 @@
     mic.className = mode === 'recording' ? 'recording' : '';
     $('micLabel').textContent = !available ? '请使用键盘听写' : mode === 'waiting' ? '等待麦克风权限…' :
       mode === 'recording' ? '说完点这里停止' : mode === 'loading' ? '正在识别…' : '开始录音';
-    $('voiceHint').textContent = available ? '说完再点一次，最长 35 秒。也可以用键盘听写。' :
+    $('voiceHint').className = '';
+    $('voiceHint').textContent = available ? '单次最长 ' + (limits.seconds / 60) + ' 分钟。说完再点一次停止，也可以用键盘听写。' :
       '此浏览器不支持直接录音。点下面的输入框，再点键盘上的麦克风。';
+    if (mode === 'recording') $('voiceHint').textContent = '说完点上方按钮。请保持页面打开，到时自动停止并识别。';
+    if (mode === 'loading') $('voiceHint').textContent = '请保持页面打开，较长的订单需要多等一会儿。';
     $('wordsBtn').disabled = text.disabled = $('localBtn').disabled = $('parseBtn').disabled = !!mode;
   }
   function panel(id) {
@@ -526,7 +536,7 @@
       if (match) { text.blur(); propose(match, '', false, match); return; }
     }
     setBusy('loading');
-    notice('正在匹配菜单和翻译备注…');
+    notice(audio ? '正在识别录音、匹配菜单和翻译备注…' : '正在匹配菜单和翻译备注…');
     var lines = original.map(function (l) {
       return {zh:l.zh, en:l.en, n:l.n, opt:l.opt || '', note:l.note || ''};
     });
@@ -542,12 +552,36 @@
       setBusy('');
       if (error === 'expired') { lock(message(error)); return; }
       if (error && !audio) { local(message(error) + '。已改用本机匹配'); return; }
-      if (error) { notice(message(error), true); return; }
+      if (error) {
+        if (result && typeof result.transcript === 'string' && result.transcript) {
+          text.value = result.transcript;
+          notice('已保留转写文字。菜单识别未完成，可检查后点「识别文字」或「本机匹配」。', true);
+        } else if (/^(?:network|unavailable|ai_timeout|ai_busy|ai_unavailable|ai_invalid)$/.test(error)) {
+          // A manual retry only. Closing, editing, locking or recording again
+          // releases this in-memory reference without writing audio to storage.
+          retryClip = {audio:audio, filename:filename};
+          hide($('retryAudio'), false);
+          notice(message(error) + '。可重试这段录音，关闭窗口后会清除。', true);
+        } else notice(message(error), true);
+        return;
+      }
       propose(result, '', !!audio);
     });
   }
+  $('retryAudio').onclick = function () {
+    if (retryClip && !recording) recognize(retryClip.audio, retryClip.filename);
+  };
+  function duration(seconds) {
+    return Math.floor(seconds / 60) + ':' + ('0' + (seconds % 60)).slice(-2);
+  }
   mic.onclick = function () {
-    if (recording) { mic.disabled = true; recording.stop(); return; }
+    if (recording) {
+      clearInterval(clock);
+      mic.disabled = true;
+      $('micLabel').textContent = '正在结束录音…';
+      recording.stop();
+      return;
+    }
     if (!session || upload || voice.hidden) return;
     sync.refresh();
     var number = ++requestNumber;
@@ -560,9 +594,18 @@
         if (number !== requestNumber) return;
         setBusy('recording');
         var start = Date.now();
-        clock = setInterval(function () {
-          $('micLabel').textContent = '停止录音 · ' + Math.floor((Date.now() - start) / 1000) + ' 秒';
-        }, 1000);
+        var tick = function () {
+          if (number !== requestNumber) return;
+          var elapsed = Math.min(limits.seconds, Math.max(0, Math.floor((Date.now() - start) / 1000)));
+          var remaining = limits.seconds - elapsed;
+          $('micLabel').textContent = '停止录音 · ' + duration(elapsed) + ' / ' + duration(limits.seconds);
+          if (remaining <= 30) {
+            $('voiceHint').className = 'ending';
+            $('voiceHint').textContent = '还剩 ' + remaining + ' 秒，到时自动识别。没说完的菜可确认后继续录。';
+          }
+        };
+        tick();
+        clock = setInterval(tick, 1000);
       },
       onAudio:function (blob, name) {
         if (number !== requestNumber) return;

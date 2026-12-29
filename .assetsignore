@@ -8,6 +8,7 @@
 !local-order.js
 !order-engine.js
 !recorder.js
+!voice-limits.js
 !review.js
 !word-picker.css
 !word-picker.js

@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import html from '../index.html';
+import limits from '../voice-limits.js';
 import { understand, translateNote } from './ai.mjs';
 import { prepareWords, syncWords } from './words.mjs';
 
@@ -12,7 +13,7 @@ const origins = new Set([
 ]);
 const minute = 60000;
 const day = 1440 * minute;
-const audioLimit = 3 * 1024 * 1024;
+const audioLimit = limits.audioBytes;
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 const encode = s => new TextEncoder().encode(s);
 const digest = async s => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', encode(s))));
@@ -145,7 +146,7 @@ async function route(request, env, path) {
         if (!note || note.length > 160) return failure(400, 'invalid');
       } else {
         text = data.text;
-        if (typeof text !== 'string' || !text.trim() || text.length > 1200) return failure(400, 'invalid');
+        if (typeof text !== 'string' || !text.trim() || text.length > limits.textChars) return failure(400, 'invalid');
         lines = ticket(data.lines || []);
       }
     } else if (type === 'multipart/form-data') {
@@ -164,7 +165,11 @@ async function route(request, env, path) {
       await understand({key:env.OPENAI_API_KEY, menu, lines, text, audio});
     return {status:200, body};
   } catch (e) {
-    if (/^ai_(quota|busy|timeout|audio|unavailable|invalid)$/.test(e.code)) return failure(e.status, e.code);
+    if (/^ai_(quota|busy|timeout|audio|unavailable|invalid)$/.test(e.code)) {
+      const failed = failure(e.status, e.code);
+      if (audio && e.transcript) failed.body.transcript = e.transcript;
+      return failed;
+    }
     return failure(502, 'ai_unavailable');
   }
 }

@@ -56,6 +56,27 @@ test('an empty transcription never becomes an order', async t => {
   assert.equal(calls.length, 1);
 });
 
+test('a long conversation is passed to menu parsing in full, including later additions', async t => {
+  const text = 'Let me think about that for a minute. '.repeat(140) + 'And one spring roll.';
+  const calls = mockProvider(t, text, Array.from({length:25}, () => add('app:0','',0)));
+  const result = await understand({key:'mock',menu,audio});
+  assert.equal(JSON.parse(calls[1].input).text, text);
+  assert.equal(result.text,text);
+  assert.equal(result.actions.length,25);
+});
+
+test('a parser failure after successful transcription preserves the words, never an automatic retry', async t => {
+  const original = 'Two large fries, a small wonton soup, and one spring roll.';
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    calls++;
+    if (url.endsWith('/audio/transcriptions')) return Response.json({text:original});
+    return Response.json({error:{code:'timeout'}},{status:504});
+  });
+  await assert.rejects(understand({key:'mock',menu,audio}),{code:'ai_timeout',transcript:original});
+  assert.equal(calls,2);
+});
+
 const three = {zh:'盐、胡椒、番茄酱', en:'Salt, Pepper, Ketchup'};
 const wing = {...add('wings:0','',0), qty:5};
 const current = order.apply(menu, [], [{...wing, zh:'不要葱', en:'No Scallions'}]).lines;
