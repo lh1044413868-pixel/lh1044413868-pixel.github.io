@@ -44,6 +44,14 @@ const instructions = `你是中餐外卖店的双语点单员。将用户数据�
 菜单中每个【分类】后的 opt 行适用于下方所有菜，直到下一个【分类】。
 `;
 
+// Only the two fixed shop terms help with code-switching in transcription.
+// Never send a device's learned dictionary. Add parsing rules only on a match.
+const friesRules = `
+本段原话有中英混说。按整个短叫法认菜，five 忽略大小写及前面的空格：
+- “七 five”或“七five”是芝士薯条 Cheese Fries（app:8），“分 five”或“分five”是薯条 French Fries（app:7）。短叫法里的七和 five 都不表示数量。只按短叫法之外明确说出的份数计数，默认一份。单点未说大小仍须 opt=-1、spoken=""。
+- “配分 five”或“with 分five”在菜品有配薯条选项时只选该项，spoken 逐字保留原话，不另加一份薯条。配餐没有芝士薯条选项时，“配七 five”不能替代成普通薯条、改作单点或写进备注，将该整项放入 unmatched 等待确认。
+`;
+
 function object(properties) {
   return { type: 'object', properties, required: Object.keys(properties), additionalProperties: false };
 }
@@ -82,7 +90,7 @@ function normalized(value) {
 function spokenOption(dish, quote, text) {
   if (dish.o.length === 1) return 0;
   if (!quote || typeof quote !== 'string' || !text.toLowerCase().includes(quote.toLowerCase())) return -1;
-  const s = normalized(quote).replace(/^(?:with|配|带)/, '').replace(/^(?:frenchfries|薯条)$/, 'fries');
+  const s = normalized(quote).replace(/^(?:with|配|带)/, '').replace(/^(?:frenchfries|薯条|分five)$/, 'fries');
   const labels = dish.o.map(o => o.l);
   if (labels.some(l => l.includes('配'))) {
     const side = s.replace(/^roastpork/, 'pork');
@@ -185,17 +193,18 @@ export async function understand({ key, menu, lines = [], text, audio }) {
     const ext = audio.name?.match(/\.(webm|mp4|m4a|wav|ogg|mp3|flac)$/i)?.[1] || 'webm';
     form.set('file', audio, 'order.' + ext);
     form.set('model', 'gpt-transcribe');
-    form.set('prompt', 'Chinese takeout order, Mandarin, Cantonese or English. 中餐外卖点单，区分份数、大小份、套餐和备注。');
+    form.set('prompt', '中餐外卖，普通话、粤语、英语可混用。逐字保留听见的菜名简称、份数、大小、配菜和备注。店内有两个中英混说的词「七 five」和「分 five」，仅听到时这样拼写。不要翻译、猜测或补充。没有人声时留空。');
     const transcript = await request(key, 'audio/transcriptions', form, 18000);
     text = transcript?.text;
   }
   if (typeof text !== 'string' || !text.trim() || text.length > 1200) fail(422, audio ? 'ai_audio' : 'ai_invalid');
   text = text.trim();
   const { list, dishes } = catalog(menu);
+  const mixedFries = /[七分][^\S\r\n]*five(?=\b|\d+[份个])/i.test(text);
   const current = lines.map(({ en, zh, opt, n, note }, target) => ({ target, en, zh, opt, n, note }));
   const data = await request(key, 'responses', JSON.stringify({
     model: 'gpt-5.4-mini', reasoning: { effort: 'none' }, store: false, max_output_tokens: 2400,
-    instructions: instructions + list, input: JSON.stringify({ text, lines: current }),
+    instructions: instructions + list + (mixedFries ? friesRules : ''), input: JSON.stringify({ text, lines: current }),
     text: { format: format(dishes) }
   }), 24000);
   return { text, ...validate(readResult(data), dishes, lines, text) };

@@ -1,0 +1,133 @@
+// A device dictionary stores short dish aliases, never whole orders or recordings.
+(function () {
+  'use strict';
+  var storageKey = 'wcw-words-v1';
+  var digits = '零一二三四五六七八九';
+  var english = 'zero one two three four five six seven eight nine ten eleven twelve'.split(' ');
+  function key(value) { return value.toLowerCase().replace(/[\s'-]/g, ''); }
+  function quantity(s) {
+    var i = english.indexOf(s.toLowerCase());
+    if (i >= 0) return i;
+    if (/^\d+$/.test(s)) return Number(s);
+    var halves = s.replace('两', '二').split('十');
+    return halves.length === 2 ? (digits.indexOf(halves[0]) || 1) * 10 + digits.indexOf(halves[1]) : digits.indexOf(halves[0]);
+  }
+  function safe(value) {
+    if (typeof value !== 'string' || !/^[a-z\u3400-\u9fff][a-z\u3400-\u9fff '-]*$/i.test(value)) return false;
+    if (value.length > 24 || key(value).length < 2 || value.split(/\s+/).length > 3) return false;
+    if (value.replace(/[^\u3400-\u9fff]/g, '').length > 8) return false;
+    // Reject contact details, spoken numbers, instructions, sides and customizations.
+    if (/(?:电话|手机|地址|姓名|名字|密码|客人|先生|小姐|女士|我叫|取餐|取货|自取|外送|[给送留]|\b(?:phone|address|name|email|customer|call|delivery|passcode|for|pickup|at|from|to)\b)/i.test(value)) return false;
+    if (/(?:不要|不放|少放|不辣|少油|少盐|免葱|免辣|不加|另放|多放|去掉|少辣|特辣|微辣|过敏|忌口|另外|备注|取消|删除|换成|改成|再来|再要|然后|还有|一共|[只杯份碗配和带搭跟加]|[零一二三四五六七八九十两]{2})/.test(value)) return false;
+    return !/\b(?:orders?|pieces?|and|with|without|extra|less|mild|no|not|light|side|plain|please|cancel|remove|change|allergy|allergic|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/i.test(value);
+  }
+
+  function extract(text) {
+    if (typeof text !== 'string' || /[\r\n]/.test(text)) return null;
+    var value = text.trim().replace(/[。！.!]+$/, '').trim();
+    value = value.replace(/^(?:请|帮我|给我|我要|再来|再加|再要|还有|然后|来|加(?=一份)|please\s+|add\s+|i(?:'|’)d like\s+)+/i, '').trim();
+    var n = 1, size = '';
+    var count = /^(\d+|[一二三四五六七八九两]?十[一二三四五六七八九]?|[一二三四五六七八九两])\s*(?:份|个|碗|杯|(?=[大小]))\s*|^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d+)\s+(?:orders?\s+of\s+)?/i.exec(value);
+    if (count) {
+      n = quantity(count[1] || count[2]);
+      if (n < 1 || n > 99) return null;
+      value = value.slice(count[0].length).trim();
+    } else value = value.replace(/^an?\s+/i, '');
+    var spec = /^(大|小)(?:份|碗|号|的)?\s*|^(large|small|pint|quart)\s+|\s*(大|小)(?:份|碗|号|的)$|\s+(large|small|pint|quart)$/i.exec(value);
+    if (spec) {
+      size = /^(?:大|large|quart)/i.test(spec[0].trim()) ? '大' : '小';
+      value = value.replace(spec[0], '').trim();
+    }
+    value = value.replace(/\s+/g, ' ').replace(/(?:谢谢|\s+please)$/i,'').trim();
+    if (/^[零一二两三四五六七八九十]/.test(value) || !safe(value)) return null;
+    return {alias:value, qty:n, size:size};
+  }
+
+  function create(menu, local, storage) {
+    var items = Object.create(null), official = Object.create(null);
+    menu.forEach(function (category) {
+      category.items.forEach(function (dish, i) {
+        items[category.id + ':' + i] = dish;
+        official[key(dish.zh)] = official[key(dish.en)] = true;
+      });
+    });
+    function list() {
+      try {
+        var rows = JSON.parse(storage.getItem(storageKey));
+        if (Array.isArray(rows)) return rows.filter(function (r) {
+          var item = r && items[r.id];
+          return item && item.zh === r.zh && item.en === r.en && safe(r.alias) && typeof r.ready === 'boolean';
+        });
+      } catch (e) {}
+      return [];
+    }
+    function write(rows) {
+      try {
+        if (rows.length) storage.setItem(storageKey, JSON.stringify(rows));
+        else storage.removeItem(storageKey);
+        return true;
+      } catch (e) { return false; }
+    }
+    function forget(alias) {
+      return write(list().filter(function (r) { return key(r.alias) !== key(alias); }));
+    }
+    function learnable(alias, corrected) {
+      return safe(alias) && local.fries(alias) === alias && !/^(?:芝士)?薯条$/.test(key(alias)) && (corrected || !official[key(alias)]);
+    }
+    // For a list, associate a correction with a short phrase only when the
+    // other dishes anchor its position. Split portions, sides and edits opt out.
+    function parts(text, actions) {
+      if (actions.length === 1) return [extract(text)];
+      var raw = text.split(/[，,、。；;！!？?\n]+|\band\b|和/gi).filter(function (s) { return s.trim(); });
+      if (!actions.length || raw.length !== actions.length) return [];
+      var uncertain = 0, result = [], seen = Object.create(null);
+      for (var i=0; i<actions.length; i++) {
+        var a = actions[i], part = extract(raw[i]);
+        if (!part || a.op !== 'add' || a.qty !== part.qty || a.zh || a.en || seen[key(part.alias)]) return [];
+        seen[key(part.alias)] = true;
+        var dish = items[a.id];
+        if (!dish) return [];
+        if (key(dish.zh) !== key(part.alias) && key(dish.en) !== key(part.alias)) uncertain++;
+        result.push(part);
+      }
+      return uncertain <= 1 ? result : [];
+    }
+    function learn(alias, id, corrected) {
+      var item = items[id];
+      if (!item || !learnable(alias, corrected)) return false;
+      var rows = list(), prev;
+      rows = rows.filter(function (r) {
+        if (key(r.alias) !== key(alias)) return true;
+        prev = r;
+        return false;
+      });
+      // A guess cannot replace a confirmed correction. Two independent confirmations
+      // are needed for an inferred alias, one staff correction takes effect at once.
+      if (!corrected && prev && prev.ready) return true;
+      rows.unshift({alias:alias, id:id, zh:item.zh, en:item.en, ready:!!(corrected || (prev && prev.id === id))});
+      return write(rows);
+    }
+    function action(part, id) {
+      var dish = items[id], opt = dish.o.length === 1 ? 0 : -1;
+      if (part.size && dish.o.length > 1) {
+        for (var i=0; i<dish.o.length; i++) {
+          if (dish.o[i].l.split(' ')[0] === part.size) opt=i;
+        }
+      }
+      return {op:'add', target:-1, id:id, opt:opt, qty:part.qty, zh:'', en:''};
+    }
+    function resolve(text, lines) {
+      var rows = list().filter(function (r) { return r.ready; });
+      var builtIn = local.fries(text);
+      if (!rows.length && builtIn === text) return null;
+      var dictionary = {rows:rows, item:function (id) { return items[id]; }, matched:false};
+      var result = local.parse(menu, lines, text, dictionary);
+      return dictionary.matched || builtIn !== text ? result : null;
+    }
+    return {list:list, learn:learn, forget:forget, resolve:resolve, extract:extract, parts:parts, action:action,
+      learnable:learnable, item:function (id) { return items[id]; }};
+  }
+  var api = {create:create, extract:extract};
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else window.WcwWords = api;
+})();

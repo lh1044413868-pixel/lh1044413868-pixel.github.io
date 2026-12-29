@@ -47,7 +47,7 @@
         try { result = window.WcwOrder.apply(menu, lines, actions); }
         catch (e) { error = e.message; }
       }
-      onChange({ result: result, error: error });
+      onChange({ result: result, error: error, actions: JSON.parse(JSON.stringify(actions)), ignored: ignored });
     }
 
     if (unknown.length) {

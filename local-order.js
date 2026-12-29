@@ -15,6 +15,13 @@
     ['酱汁另放', 'Sauce on the Side', /(?:酱汁?另放|sauceontheside)$/]
   ];
 
+  // Resolve the shop's spoken names before interpreting 七 or five as a quantity.
+  function fries(text) {
+    return text.replace(/([七分])[^\S\r\n]*five(?=\b|\d+[份个])/gi, function (_, kind) {
+      return kind === '七' ? '芝士薯条' : '薯条';
+    });
+  }
+
   function key(s) {
     return s.toLowerCase()
       .replace(/\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/g,
@@ -123,8 +130,27 @@
     if (variant) return action('update', t, variant.id, variant.opt, q.qty);
   }
 
-  function parse(menu, lines, text) {
+  function parse(menu, lines, text, dictionary) {
     var map = catalog(menu), actions = [], unmatched = [], pending, last, editing = false;
+    var personal = Object.create(null);
+    // Only exact dish names can be substituted. Let the same parser handle
+    // quantities, options, notes, editing context and sides for the whole order.
+    if (dictionary) dictionary.rows.forEach(function (r) {
+      var item = dictionary.item(r.id), name = key(r.alias);
+      function register(s, opt) {
+        var prev = personal[s];
+        if (prev === false || (prev && (prev.id !== r.id || prev.opt !== opt))) personal[s] = false;
+        else personal[s] = {id:r.id, item:item, opt:opt};
+      }
+      register(name, item.o.length === 1 ? 0 : -1);
+      item.o.forEach(function (o, i) {
+        var size = o.l.split(' ')[0];
+        if (size !== '大' && size !== '小') return;
+        register(name + size, i);
+        register(size + name, i);
+        register(name + size + '的', i);
+      });
+    });
     function unknown(raw) {
       unmatched.push(raw);
       pending = last = null;
@@ -154,11 +180,14 @@
         }
       } while (m);
       var q = quantity(s.replace(/^(?:其中|另外|另)/, ''));
-      if (map[s]) q = {rest:s, qty:0, unit:''}; // 四季、三样 are dish names.
+      if (map[s] || personal[s]) q = {rest:s, qty:0, unit:''}; // 四季、三样 are dish names.
       if (q.qty < 0 || q.qty > 99 || (!q.qty && q.rest !== s)) return unknown(raw);
       var a;
       if (q.rest) {
-        var choices = map[dishKey(q)] || [], first = choices[0];
+        var dish = dishKey(q), alias = personal[dish];
+        if (alias === false) { dictionary.matched = true; return unknown(raw); }
+        if (alias) dictionary.matched = true;
+        var choices = alias ? [alias] : (map[dish] || []), first = choices[0];
         if (!first || choices.some(function (c) {
           return c.opt !== first.opt || c.item.en !== first.item.en || c.item.zh !== first.item.zh ||
             (c.item !== first.item && JSON.stringify(c.item.o) !== JSON.stringify(first.item.o));
@@ -187,16 +216,17 @@
       last = a;
     }
     // A value meal can include several commas in its printed name.
-    var full = key(text);
-    if (map[full] || map[quantity(full).rest]) clause(text);
-    else text.replace(/(sweet|hot|rice|jack)\s+and\s+(sour|spicy|gravy|jill)/gi, '$1 & $2')
-        .replace(/([饭面汤卷翅鸡虾牛葱油辣盐精])\s*(?=(?:其中|另外|另)?(?:\d+|[一两二三四五六七八九十]+)[个份只碗])/g, '$1，')
+    var spoken = fries(text), full = key(spoken);
+    if (map[full] || map[quantity(full).rest]) clause(spoken);
+    else spoken.replace(/(sweet|hot|rice|jack)\s+and\s+(sour|spicy|gravy|jill)/gi, '$1 & $2')
+        .replace(/([饭面汤卷翅鸡虾牛葱油辣盐精条])\s*(?=(?:其中|另外|另)?(?:\d+|[一两二三四五六七八九十]+)[个份只碗])/g, '$1，')
+        .replace(/薯条\s*(?=(?:[大小]份?)?(?:芝士)?薯条)/g, '薯条，')
         .replace(/(再来|再加|再要|还有|然后)/g, '，$1').replace(/(还有|然后)/g, '')
         .split(/[，,、。；;！!？?\n]+|\band\b|和/gi).forEach(clause);
     return {text:text, actions:actions, unmatched:unmatched};
   }
 
-  var api = {parse:parse};
+  var api = {parse:parse, fries:fries};
   if (typeof module === 'object' && module.exports) module.exports = api;
   else window.WcwLocal = api;
 })();
