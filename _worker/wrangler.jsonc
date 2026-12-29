@@ -1,0 +1,13 @@
+{
+  "name": "wcw-staff-api",
+  "main": "index.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "durable_objects": {
+    "bindings": [{ "name": "STAFF", "class_name": "Staff" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Staff"] }],
+  "rules": [{ "type": "Text", "globs": ["**/*.html"], "fallthrough": true }]
+}

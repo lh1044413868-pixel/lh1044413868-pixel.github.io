@@ -1,0 +1,202 @@
+/* Conservative fallback for typed text and keyboard dictation. No fuzzy matches. */
+(function () {
+  'use strict';
+
+  var numbers = 'zero one two three four five six seven eight nine ten eleven twelve'.split(' ');
+  var notes = [
+    ['不要葱', 'No Scallions', /(?:不要(?:放)?葱(?:花)?|不[放加]葱(?:花)?|免葱|(?:no|without)(?:greenonions?|scallions?))$/],
+    ['不要洋葱', 'No Onions', /(?:不要洋葱|不[放加]洋葱|(?:no|without)onions?)$/],
+    ['少油', 'Less Oil', /(?:少油|少放油|lessoil|lightoil)$/],
+    ['少盐', 'Less Salt', /(?:少盐|少放盐|lesssalt|lightsalt)$/],
+    ['不要味精', 'No MSG', /(?:不要(?:放)?味精|不[放加]味精|(?:no|without)msg)$/],
+    ['不要辣', 'Not Spicy', /(?:不要辣|不辣|不[放加]辣|notspicy|nospice)$/],
+    ['少辣', 'Mild', /(?:少辣|微辣|lessspicy|mild)$/],
+    ['加辣', 'Extra Spicy', /(?:加辣|特辣|extraspicy)$/],
+    ['酱汁另放', 'Sauce on the Side', /(?:酱汁?另放|sauceontheside)$/]
+  ];
+
+  function key(s) {
+    return s.toLowerCase()
+      .replace(/\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/g,
+        function (n) { return String(numbers.indexOf(n)); })
+      .replace(/\bw\.\s*/g, 'with').replace(/\band\b/g, '&')
+      .replace(/\b(roll|wing|dumpling|nugget)s\b/g, '$1')
+      .replace(/[\s'’()（）.:：-]/g, '')
+      .replace(/(牛|鸡)肉(?=炒饭|捞面|米粉|炒面|芙蓉蛋)/g, '$1')
+      .replace(/虾仁(?=炒饭|捞面|米粉|炒面|芙蓉蛋)/g, '虾')
+      .replace(/馄饨|雲吞/g, '云吞').replace(/芥蓝/g, '芥兰').replace(/左宗棠鸡/g, '左宗鸡')
+      .replace(/大份|大碗|large|quart/g, '大').replace(/小份|小碗|small|pint/g, '小')
+      .replace(/套餐|combo/g, '套餐').replace(/午餐|lunch/g, '午餐');
+  }
+
+  // Keep all matches until a spoken option or an existing ticket disambiguates them.
+  function catalog(menu) {
+    var map = Object.create(null);
+    menu.forEach(function (cat) {
+      cat.items.forEach(function (it, i) {
+        var id = cat.id + ':' + i;
+        function register(name, opt) {
+          var s = key(name);
+          if (s) (map[s] || (map[s] = [])).push({id:id, item:it, opt:opt});
+        }
+        var names = [it.zh, it.en];
+        if (/\(\d+\)$/.test(it.en)) names.push(it.en.replace(/\s*\(\d+\)$/, ''));
+        if (/^Roast Pork /.test(it.en)) names.push(it.en.slice(6));
+        if (/^House Special /.test(it.en)) names.push(it.en.replace('House Special', 'House'));
+        if (it.zh === '云吞汤') names.push('云吞', 'won ton soup');
+        if (it.zh === '炸鸡翅') {
+          names.push('鸡翅', 'chicken wing', 'wing');
+          names.slice().forEach(function (name) { names.push(name + '套餐'); });
+        }
+        if (it.zh === '炸鸡翅（每只）') names.push('鸡翅每只', 'chicken wing each', 'wing each');
+        if (it.zh === '捞面：虾（套餐）/ 鸡（午餐）') it.o.forEach(function (o, opt) {
+          if (/^套餐/.test(o.l)) { register('虾捞面套餐', opt); register('shrimp lo mein combo', opt); }
+          if (/^午餐/.test(o.l)) { register('鸡捞面午餐', opt); register('chicken lo mein lunch', opt); }
+        });
+        names.forEach(function (name) {
+          register(name, it.o.length === 1 ? 0 : -1);
+          it.o.forEach(function (o, opt) {
+            var label = o.l.split(' ')[0];
+            if (/^单点 [大小]$/.test(o.l)) label = o.l.slice(-1);
+            if (!label) return;
+            register(name + label, opt);
+            if (/^[大小]$|^套餐$|^午餐$/.test(label)) register(label + name, opt);
+            if (label === '单点') register(name + ' plain', opt);
+            if (/^配/.test(label)) {
+              var side = o.l.slice(label.length).trim().replace('F.R.', 'Fried Rice').replace('L.M.', 'Lo Mein');
+              register(name + ' with ' + side, opt);
+              if (label === '配薯条') register(name + ' with french fries', opt);
+            }
+          });
+        });
+      });
+    });
+    return map;
+  }
+
+  function quantity(s) {
+    var m = /^(\d+|[一二三四五六七八九两]?十[一二三四五六七八九]?|[一二三四五六七八九两])(只|份|个|碗|杯|orders?(?:of)?|pieces?(?:of)?)?/.exec(s);
+    if (!m) return {qty:0, rest:s, unit:''};
+    var digits = '零一二三四五六七八九', n = m[1].replace('两', '二').split('十');
+    var qty = n.length > 1 ? (digits.indexOf(n[0]) || 1) * 10 + digits.indexOf(n[1]) : Number(n[0]) || digits.indexOf(n[0]);
+    return {qty:qty, rest:s.slice(m[0].length), unit:m[2] || ''};
+  }
+
+  // A piece and a platter have different prices, even when both are called "wings".
+  function dishKey(q) {
+    var wings = /^(?:炸?鸡翅|(?:fried)?(?:chicken)?wing)$/.test(q.rest);
+    if (/^(?:只|piece)/.test(q.unit)) return wings ? '炸鸡翅每只' : '';
+    if (wings && !/^(?:份|order)/.test(q.unit)) return '';
+    return q.rest;
+  }
+
+  function action(op, target, id, opt, qty) {
+    return {op:op, target:target, id:id, opt:opt, qty:qty, zh:'', en:''};
+  }
+
+  function change(s, map, lines) {
+    var size = /(?:换成?|改成?|变成?|to)([大小])的?$/.exec(s);
+    var remove = /^(?:取消|去掉|删除|删掉|cancel|remove)|(?:取消|去掉|删掉|不要了)$/.exec(s);
+    if (!size && !remove) return;
+    var subject = s.replace(size ? size[0] : remove[0], '')
+      .replace(/^(?:把|刚才|那个|那份|change|the)+/, '').replace(/(?:的那份|的那个|那份|的这份)$/, '');
+    var q = quantity(subject), matches = map[dishKey(q)] || [], targets = [];
+    if (!q.rest || q.qty < 0 || q.qty > 99 || (!q.qty && q.rest !== subject)) return;
+    lines.forEach(function (line, i) {
+      var byName = matches.some(function (m) {
+        return m.item.en === line.en && m.item.zh === line.zh && (m.opt < 0 || m.item.o[m.opt].l === line.opt);
+      });
+      var byNote = notes.some(function (note) {
+        return !q.rest.replace(note[2], '') && (line.note || '').split(/[,，、;；/]/).some(function (part) {
+          return key(part) && !key(part).replace(note[2], '');
+        });
+      });
+      if (byName || byNote) targets.push(i);
+    });
+    if (targets.length !== 1) return;
+    var t = targets[0], old = lines[t];
+    if (q.qty > old.n) return;
+    if (!size) return action('remove', t, '', -1, q.qty);
+    var variant = (map[key(old.zh) + size[1]] || []).filter(function (m) {
+      return m.item.en === old.en && m.item.zh === old.zh && m.item.o.some(function (o) { return o.l === old.opt; });
+    })[0];
+    if (variant) return action('update', t, variant.id, variant.opt, q.qty);
+  }
+
+  function parse(menu, lines, text) {
+    var map = catalog(menu), actions = [], unmatched = [], pending, last, editing = false;
+    function unknown(raw) {
+      unmatched.push(raw);
+      pending = last = null;
+    }
+    function clause(raw) {
+      raw = raw.trim();
+      if (!raw) return;
+      if (/[-−.]\s*\d|\d\s+\d/.test(raw)) return unknown(raw);
+      var s = key(raw.replace(/^(?:请|帮我|我要|给我|来|加(?!辣)|再来|再加|再要|please\s+|add\s+|i'd like\s+)+/i, '')
+        .replace(/^an?\s+/i, 'one ')
+        .replace(/(?:\s+please|谢谢|吧)$/i, ''));
+      if (/(?:取消|删除|去掉|删掉|不要了|换成?|改成?|cancel|remove|change)/.test(s)) editing = true;
+      var edit = change(s, map, lines);
+      if (edit) {
+        actions.push(edit);
+        pending = last = null;
+        return;
+      }
+      if (editing && !/^(?:再来|再加|再要|add\s+)/i.test(raw)) return unknown(raw);
+      editing = false;
+      var zh = [], en = [], m;
+      do {
+        m = notes.filter(function (note) { return note[2].test(s); })[0];
+        if (m) {
+          s = s.replace(m[2], '').replace(/with$/, '');
+          zh.unshift(m[0]); en.unshift(m[1]);
+        }
+      } while (m);
+      var q = quantity(s.replace(/^(?:其中|另外|另)/, ''));
+      if (map[s]) q = {rest:s, qty:0, unit:''}; // 四季、三样 are dish names.
+      if (q.qty < 0 || q.qty > 99 || (!q.qty && q.rest !== s)) return unknown(raw);
+      var a;
+      if (q.rest) {
+        var choices = map[dishKey(q)] || [], first = choices[0];
+        if (!first || choices.some(function (c) {
+          return c.opt !== first.opt || c.item.en !== first.item.en || c.item.zh !== first.item.zh ||
+            (c.item !== first.item && JSON.stringify(c.item.o) !== JSON.stringify(first.item.o));
+        })) return unknown(raw);
+        a = action('add', -1, first.id, first.opt, q.qty || 1);
+        actions.push(a);
+        pending = zh.length ? null : a;
+      } else {
+        // “Two large beef fried rice, one no scallions, one less oil.”
+        a = q.qty ? pending : last;
+        if (!a || !zh.length || q.qty > a.qty) return unknown(raw);
+        if (q.qty && a.qty > q.qty) {
+          a.qty -= q.qty;
+          a = action('add', -1, a.id, a.opt, q.qty);
+          actions.push(a);
+        } else if (a === pending) {
+          actions.splice(actions.indexOf(a), 1);
+          actions.push(a);
+          pending = null;
+        }
+      }
+      if (zh.length) {
+        a.zh += (a.zh ? '、' : '') + zh.join('、');
+        a.en += (a.en ? ', ' : '') + en.join(', ');
+      }
+      last = a;
+    }
+    // A value meal can include several commas in its printed name.
+    var full = key(text);
+    if (map[full] || map[quantity(full).rest]) clause(text);
+    else text.replace(/(sweet|hot|rice|jack)\s+and\s+(sour|spicy|gravy|jill)/gi, '$1 & $2')
+        .replace(/([饭面汤卷翅鸡虾牛葱油辣盐精])\s*(?=(?:其中|另外|另)?(?:\d+|[一两二三四五六七八九十]+)[个份只碗])/g, '$1，')
+        .replace(/(再来|再加|再要|还有|然后)/g, '，$1').replace(/(还有|然后)/g, '')
+        .split(/[，,、。；;！!？?\n]+|\band\b|和/gi).forEach(clause);
+    return {text:text, actions:actions, unmatched:unmatched};
+  }
+
+  var api = {parse:parse};
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else window.WcwLocal = api;
+})();

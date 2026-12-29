@@ -1,0 +1,703 @@
+window.WcwTill = function (translate) {
+  'use strict';
+  var M = JSON.parse(document.getElementById('menu').textContent);
+  function $(id) {
+    return document.getElementById(id);
+  }
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function money(n) {
+    return '$' + n.toFixed(2);
+  }
+  function findCat(id) {
+    for (var i = 0; i < M.length; i++) if (M[i].id === id) return M[i];
+    return M[0];
+  }
+  var damaged = {};
+  var store = {
+    get: function (k, d, valid) {
+      try {
+        var v = localStorage.getItem(k);
+        if (v === null) return d;
+        var parsed = JSON.parse(v);
+        if (valid(parsed)) return parsed;
+      } catch (e) {}
+      damaged[k] = true;
+      $('oldError').hidden = false;
+      return d;
+    },
+    set: function (k, v) {
+      if (damaged[k]) return false;
+      try {
+        localStorage.setItem(k, JSON.stringify(v));
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+  };
+  function todayStr() {
+    var d = new Date();
+    return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+  }
+  function timeStr() {
+    var d = new Date(),
+      h = d.getHours(),
+      m = ('0' + d.getMinutes()).slice(-2),
+      ap = h < 12 ? 'AM' : 'PM';
+    h = h % 12 || 12;
+    return h + ':' + m + ' ' + ap;
+  }
+  var today = todayStr();
+  var day = store.get('wcw-day', { date: today, no: 1, orders: [] }, function (d) {
+    return (
+      d &&
+      typeof d.date === 'string' &&
+      Number.isInteger(d.no) &&
+      Array.isArray(d.orders) &&
+      d.orders.every(function (o) {
+        return o && Number.isFinite(o.total) && Number.isInteger(o.no) && Number.isInteger(o.items);
+      })
+    );
+  });
+  if (day.date !== today) day = { date: today, no: 1, orders: [] };
+  var order = store.get('wcw-draft', [], function (list) {
+    return (
+      Array.isArray(list) &&
+      list.every(function (l) {
+        return (
+          l &&
+          typeof l.en === 'string' &&
+          Number.isFinite(l.p) &&
+          l.p >= 0 &&
+          Number.isInteger(l.n) &&
+          l.n > 0 &&
+          (!l.note || typeof l.note === 'string')
+        );
+      })
+    );
+  });
+  var cat = M[0].id,
+    q = '';
+  var tax = store.get('wcw-tax', { on: false, rate: 8 }, function (t) {
+    return t && typeof t.on === 'boolean' && Number.isFinite(t.rate);
+  });
+  $('taxOn').checked = tax.on;
+  $('taxRate').value = tax.rate;
+
+  function priceRange(it) {
+    var a = Infinity,
+      b = -Infinity;
+    it.o.forEach(function (o) {
+      if (o.p < a) a = o.p;
+      if (o.p > b) b = o.p;
+    });
+    return a === b ? money(a) : money(a) + ' – ' + money(b);
+  }
+  function drawCats() {
+    $('cats').innerHTML = M.map(function (c) {
+      return (
+        '<button data-c="' +
+        c.id +
+        '" class="' +
+        (c.id === cat && !q ? 'on' : '') +
+        '">' +
+        esc(c.en) +
+        '<small>' +
+        esc(c.zh) +
+        '</small></button>'
+      );
+    }).join('');
+  }
+  function dishBtn(c, i) {
+    var it = c.items[i];
+    return (
+      '<button class="dish" data-c="' +
+      c.id +
+      '" data-i="' +
+      i +
+      '"><b>' +
+      esc(it.en) +
+      (it.hot ? '<span class="hot"></span>' : '') +
+      '</b><i>' +
+      esc(it.zh) +
+      '</i><em>' +
+      priceRange(it) +
+      '</em></button>'
+    );
+  }
+  function drawDishes() {
+    var h = '';
+    if (q) {
+      var t = q.toLowerCase();
+      M.forEach(function (c) {
+        c.items.forEach(function (it, i) {
+          if ((it.zh + ' ' + it.en).toLowerCase().indexOf(t) >= 0) h += dishBtn(c, i);
+        });
+      });
+      $('dishes').innerHTML =
+        '<h2>搜索：' + esc(q) + '</h2><div class="grid">' + (h || '<p class="empty">没找到</p>') + '</div>';
+      return;
+    }
+    var c = findCat(cat);
+    for (var i = 0; i < c.items.length; i++) h += dishBtn(c, i);
+    $('dishes').innerHTML = '<h2>' + esc(c.en) + ' · ' + esc(c.zh) + '</h2><div class="grid">' + h + '</div>';
+  }
+  function save() {
+    $('saveError').hidden = store.set('wcw-draft', order);
+  }
+  function ticketLink() {
+    $('toTicket').hidden =
+      !order.length ||
+      window.innerWidth > 710 ||
+      $('ticket').getBoundingClientRect().top < window.innerHeight - 45;
+  }
+  $('toTicket').onclick = function () {
+    $('ticket').scrollIntoView();
+  };
+  $('toMenu').onclick = function () {
+    window.scrollTo(0, 0);
+  };
+  window.addEventListener('scroll', ticketLink, { passive: true });
+  function fitNote(input) {
+    input.style.height = '44px';
+    input.style.height = Math.max(44, input.scrollHeight + 2) + 'px';
+  }
+  function canTranslate(note) {
+    return note && note.trim() && !(/[\u3400-\u9fff]/.test(note) && /\s\/\s.*[a-z]/i.test(note));
+  }
+  function fitTicket() {
+    var notes = $('lines').querySelectorAll('.note');
+    for (var i = 0; i < notes.length; i++) if (notes[i].value) fitNote(notes[i]);
+    ticketLink();
+  }
+  window.addEventListener('resize', fitTicket);
+  function rollover() {
+    var date = todayStr();
+    if (date === today) return;
+    today = date;
+    day = { date: today, no: 1, orders: [] };
+    $('no').textContent = '#1';
+  }
+  function totals() {
+    var sub = 0;
+    order.forEach(function (l) {
+      sub += l.p * l.n;
+    });
+    var on = $('taxOn').checked;
+    var rate = parseFloat($('taxRate').value) || 0;
+    var tx = on ? Math.round(sub * rate) / 100 : 0;
+    return { sub: sub, tx: tx, tot: sub + tx, on: on, rate: rate };
+  }
+  function drawOrder() {
+    $('no').textContent = '#' + day.no;
+    $('lines').innerHTML = order.length
+      ? order
+          .map(function (l, k) {
+            return (
+              '<div class="ln"><div class="r1"><span class="nm">' +
+              esc(l.en) +
+              ' ' +
+              (l.opt ? '<span class="opt">' + esc(l.opt) + '</span>' : '') +
+              '<span class="en">' +
+              esc(l.zh) +
+              ' · ' +
+              money(l.p) +
+              '</span></span><span class="amt">' +
+              money(l.p * l.n) +
+              '</span></div>' +
+              '<div class="r2"><button class="q" data-m="' +
+              k +
+              '">−</button><span class="qn">' +
+              l.n +
+              '</span><button class="q" data-p="' +
+              k +
+              '">+</button>' +
+              '<textarea class="note" aria-label="菜品备注" data-k="' +
+              k +
+              '" rows="1" placeholder="备注 / Note">' +
+              esc(l.note || '') +
+              '</textarea></div>' +
+              '<div class="translate-tools"' +
+              (canTranslate(l.note) ? '' : ' hidden') +
+              '><button data-translate="' +
+              k +
+              '">AI 翻译备注</button></div></div>'
+            );
+          })
+          .join('')
+      : '<p class="empty">点菜或用语音开始新的一单</p>';
+    var t = totals();
+    $('sub').textContent = money(t.sub);
+    $('taxAmt').textContent = money(t.tx);
+    $('total').textContent = money(t.tot);
+    $('jumpTotal').textContent = money(t.tot);
+    fitTicket();
+  }
+  function add(c, i, o) {
+    var it = findCat(c).items[i];
+    var op = it.o[o];
+    var opt = op.l;
+    var ex = null;
+    order.forEach(function (l) {
+      if (!ex && l.en === it.en && l.zh === it.zh && l.opt === opt && l.p === op.p && !l.note) ex = l;
+    });
+    if (ex) ex.n++;
+    else order.push({ en: it.en, zh: it.zh, opt: opt, p: op.p, n: 1, note: '' });
+    save();
+    drawOrder();
+    toast('Added ' + it.en + (opt ? ' · ' + opt : ''));
+  }
+  var tt;
+  function toast(m) {
+    $('toast').textContent = m;
+    $('toast').className = 'toast on';
+    clearTimeout(tt);
+    tt = setTimeout(function () {
+      $('toast').className = 'toast';
+    }, 1200);
+  }
+  var activeSheet, snapshot;
+  function openSheet(id) {
+    activeSheet = $(id);
+    activeSheet.className = 'sheet on';
+    activeSheet.setAttribute('role', 'dialog');
+    activeSheet.setAttribute('aria-modal', 'true');
+    activeSheet.querySelector('button').focus({ preventScroll: true });
+    activeSheet.querySelector('.box').scrollTop = 0;
+  }
+  function closeSheets() {
+    if (activeSheet) activeSheet.className = 'sheet';
+    activeSheet = null;
+    snapshot = null;
+    hArm = clearArm = 0;
+  }
+  document.addEventListener('keydown', function (e) {
+    if (!activeSheet) return;
+    if (e.key === 'Escape') {
+      closeSheets();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    var controls = activeSheet.querySelectorAll('button:enabled');
+    var first = controls[0],
+      last = controls[controls.length - 1];
+    if (!activeSheet.contains(e.target) || (!e.shiftKey && e.target === last)) {
+      e.preventDefault();
+      first.focus();
+    } else if (e.shiftKey && e.target === first) {
+      e.preventDefault();
+      last.focus();
+    }
+  });
+  function ticketState() {
+    return JSON.stringify([order, $('cust').value, $('phone').value, totals(), day.no, day.date]);
+  }
+  function sameReceipt() {
+    if (snapshot && snapshot === ticketState()) return true;
+    closeSheets();
+    drawOrder();
+    toast('本单有变化，请重新确认小票');
+    return false;
+  }
+  function wlen(s) {
+    var n = 0;
+    for (var i = 0; i < s.length; i++) n += /[　-鿿＀-￯]/.test(s.charAt(i)) ? 2 : 1;
+    return n;
+  }
+  function rep(ch, n) {
+    var s = '';
+    for (var i = 0; i < n; i++) s += ch;
+    return s;
+  }
+  function pad(a, b, w) {
+    a = String(a);
+    b = String(b);
+    var sp = w - wlen(a) - wlen(b);
+    return a + rep(' ', Math.max(1, sp)) + b;
+  }
+  function receipt() {
+    var t = totals(),
+      W = 32;
+    var L = [
+      '      WEI CHONG WEI',
+      '  1450 S 52nd St, Philadelphia',
+      rep('-', W),
+      pad('单号 #' + day.no, timeStr(), W)
+    ];
+    var cu = $('cust').value.trim(),
+      ph = $('phone').value.trim();
+    if (cu) L.push('客人 Name: ' + cu);
+    if (ph) L.push('电话 Phone: ' + ph);
+    L.push(rep('-', W));
+    order.forEach(function (l) {
+      L.push(pad(l.n + ' x ' + l.en, money(l.p * l.n), W));
+      L.push('    ' + (l.zh || '') + (l.opt ? ' [' + l.opt + ']' : ''));
+      if (l.note) L.push('    ** ' + l.note);
+    });
+    L.push(rep('-', W), pad('小计 Subtotal', money(t.sub), W));
+    if (t.on) L.push(pad('税 Tax ' + t.rate + '%', money(t.tx), W));
+    L.push(pad('总共 TOTAL', money(t.tot), W), rep('-', W), '        Thank you! 谢谢');
+    return L.join('\n');
+  }
+  function closestBtn(el) {
+    while (el && el !== document) {
+      if (el.tagName === 'BUTTON') return el;
+      el = el.parentNode;
+    }
+    return null;
+  }
+  $('counter').addEventListener('click', function (e) {
+    if ($('counter').hidden || !$('voiceSheet').hidden) return;
+    var b = closestBtn(e.target);
+    if (!b) return;
+    var d = function (k) {
+      return b.getAttribute('data-' + k);
+    };
+    if (d('close') !== null) {
+      closeSheets();
+      return;
+    }
+    if (d('translate') !== null) {
+      var index = Number(d('translate')),
+        line = order[index],
+        source = line.note.trim(),
+        tools = b.parentNode;
+      if (!source || source.length > 160) {
+        toast('备注请控制在 160 字内');
+        return;
+      }
+      b.disabled = true;
+      b.textContent = '翻译中…';
+      translate(source, function (error, result) {
+        if (!document.body.contains(b) || order[index] !== line || line.note.trim() !== source) return;
+        b.disabled = false;
+        b.textContent = 'AI 翻译备注';
+        if (error) {
+          toast(error);
+          return;
+        }
+        var note = result.zh + ' / ' + result.en;
+        tools.innerHTML =
+          '<p>' +
+          esc(note) +
+          '</p><button class="use-translation">使用翻译</button><button class="keep-note">保留原文</button>';
+        tools.querySelector('.use-translation').onclick = function () {
+          line.note = note;
+          save();
+          drawOrder();
+        };
+        tools.querySelector('.keep-note').onclick = drawOrder;
+      });
+      return;
+    }
+    if (b.parentNode.id === 'cats') {
+      cat = d('c');
+      q = '';
+      $('q').value = '';
+      drawCats();
+      drawDishes();
+      $('dishes').scrollTop = 0;
+      window.scrollTo(0, 0);
+      return;
+    }
+    if (b.className.indexOf('dish') >= 0) {
+      var c = d('c'),
+        i = +d('i');
+      var it = findCat(c).items[i];
+      if (it.o.length === 1) {
+        add(c, i, 0);
+        return;
+      }
+      $('optT').textContent = it.en;
+      $('optE').textContent = it.zh;
+      $('opts').innerHTML = it.o
+        .map(function (o, k) {
+          return (
+            '<button data-oc="' +
+            c +
+            '" data-oi="' +
+            i +
+            '" data-ok="' +
+            k +
+            '"><span>' +
+            esc(o.l) +
+            '</span><b>' +
+            money(o.p) +
+            '</b></button>'
+          );
+        })
+        .join('');
+      openSheet('optSheet');
+      return;
+    }
+    if (d('ok') !== null) {
+      add(d('oc'), +d('oi'), +d('ok'));
+      closeSheets();
+      return;
+    }
+    if (d('p') !== null) {
+      order[+d('p')].n++;
+      save();
+      drawOrder();
+      return;
+    }
+    if (d('m') !== null) {
+      var k = +d('m'),
+        l = order[k];
+      l.n--;
+      if (l.n < 1) order.splice(k, 1);
+      save();
+      drawOrder();
+      return;
+    }
+  });
+  $('lines').addEventListener('input', function (e) {
+    var k = e.target.getAttribute('data-k');
+    if (k === null) return;
+    order[+k].note = e.target.value;
+    var tools = e.target.parentNode.nextElementSibling;
+    tools.hidden = !canTranslate(e.target.value);
+    tools.innerHTML = '<button data-translate="' + Number(k) + '">AI 翻译备注</button>';
+    fitNote(e.target);
+    save();
+  });
+  $('phone').addEventListener('input', function (e) {
+    var d = e.target.value.replace(/\D/g, '').slice(0, 10);
+    e.target.value =
+      d.length > 6
+        ? '(' + d.slice(0, 3) + ') ' + d.slice(3, 6) + '-' + d.slice(6)
+        : d.length > 3
+          ? '(' + d.slice(0, 3) + ') ' + d.slice(3)
+          : d;
+  });
+  $('q').addEventListener('input', function (e) {
+    q = e.target.value.trim();
+    drawCats();
+    drawDishes();
+  });
+  function taxChanged() {
+    store.set('wcw-tax', { on: $('taxOn').checked, rate: parseFloat($('taxRate').value) || 0 });
+    drawOrder();
+  }
+  $('taxOn').addEventListener('change', taxChanged);
+  $('taxRate').addEventListener('input', taxChanged);
+  $('undo').onclick = function () {
+    if (!order.length) return;
+    var l = order[order.length - 1];
+    l.n--;
+    if (l.n < 1) order.pop();
+    save();
+    drawOrder();
+  };
+  var clearArm = 0;
+  $('clear').onclick = function () {
+    if (!order.length) return;
+    if (Date.now() - clearArm < 2500) {
+      order = [];
+      $('cust').value = '';
+      $('phone').value = '';
+      save();
+      drawOrder();
+      toast('已清空');
+    } else {
+      clearArm = Date.now();
+      toast('再按一次「清空」确认');
+    }
+  };
+  $('done').onclick = function () {
+    if (!order.length) {
+      toast('还没点菜');
+      return;
+    }
+    rollover();
+    $('rc').textContent = receipt();
+    snapshot = ticketState();
+    openSheet('rcSheet');
+  };
+  $('next').onclick = function () {
+    if (!order.length || activeSheet !== $('rcSheet') || !sameReceipt()) return;
+    var t = totals(),
+      n = 0;
+    order.forEach(function (l) {
+      n += l.n;
+    });
+    var entry = {
+      no: day.no,
+      time: timeStr(),
+      cust: $('cust').value.trim(),
+      phone: $('phone').value.trim(),
+      total: t.tot,
+      items: n,
+      rc: $('rc').textContent,
+      lines: JSON.parse(JSON.stringify(order))
+    };
+    var updated = { date: day.date, no: day.no + 1, orders: day.orders.concat([entry]) };
+    if (!store.set('wcw-day', updated)) {
+      toast('空间不足，订单未保存。请先打印或复制');
+      return;
+    }
+    day = updated;
+    order = [];
+    $('cust').value = '';
+    $('phone').value = '';
+    save();
+    closeSheets();
+    rollover();
+    drawOrder();
+    toast('已保存，开始下一单');
+  };
+  $('print').onclick = function () {
+    if (!sameReceipt()) return;
+    $('printArea').textContent = $('rc').textContent;
+    window.print();
+  };
+  $('copy').onclick = function () {
+    if (!sameReceipt()) return;
+    var ta = document.createElement('textarea');
+    ta.value = $('rc').textContent;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    var ok = false;
+    try {
+      var r = document.createRange();
+      r.selectNodeContents(ta);
+      var s = window.getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+      ta.setSelectionRange(0, 999999);
+      ok = document.execCommand('copy');
+    } catch (e) {}
+    document.body.removeChild(ta);
+    toast(ok ? '已复制' : '复制不了，请长按小票选择复制');
+  };
+  $('histBtn').onclick = function () {
+    rollover();
+    var sum = 0;
+    day.orders.forEach(function (o) {
+      sum += o.total;
+    });
+    $('hSum').textContent = day.date + ' · ' + day.orders.length + ' 单 · 共 ' + money(sum);
+    $('hList').innerHTML = day.orders.length
+      ? day.orders
+          .slice()
+          .reverse()
+          .map(function (o) {
+            return (
+              '<button class="hrow" data-h="' +
+              day.orders.indexOf(o) +
+              '"><span>#' +
+              o.no +
+              ' · ' +
+              esc(o.time) +
+              (o.cust ? ' · ' + esc(o.cust) : '') +
+              (o.phone ? ' · ' + esc(o.phone) : '') +
+              ' · ' +
+              o.items +
+              ' 样 ›</span><b>' +
+              money(o.total) +
+              '</b></button>'
+            );
+          })
+          .join('')
+      : '<p class="empty">今天还没有单子</p>';
+    openSheet('hSheet');
+  };
+  $('hList').addEventListener('click', function (e) {
+    var b = e.target;
+    while (b && b !== this && !(b.getAttribute && b.getAttribute('data-h') !== null)) b = b.parentNode;
+    if (!b || b === this) return;
+    var o = day.orders[+b.getAttribute('data-h')];
+    if (!o) return;
+    $('drc').textContent =
+      o.rc ||
+      '单号 #' +
+        o.no +
+        ' · ' +
+        o.time +
+        '\n' +
+        (o.cust ? '客人: ' + o.cust + '\n' : '') +
+        (o.phone ? '电话: ' + o.phone + '\n' : '') +
+        '共 ' +
+        o.items +
+        ' 样 · ' +
+        money(o.total) +
+        '\n\n（这张是更新前存的单子，没有菜品明细）';
+    closeSheets();
+    openSheet('dSheet');
+  });
+  $('dback').onclick = function () {
+    closeSheets();
+    $('histBtn').onclick();
+  };
+  $('dprint').onclick = function () {
+    $('printArea').textContent = $('drc').textContent;
+    window.print();
+  };
+  $('dcopy').onclick = function () {
+    var ta = document.createElement('textarea');
+    ta.value = $('drc').textContent;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    var ok = false;
+    try {
+      var r = document.createRange();
+      r.selectNodeContents(ta);
+      var sl = window.getSelection();
+      sl.removeAllRanges();
+      sl.addRange(r);
+      ta.setSelectionRange(0, 999999);
+      ok = document.execCommand('copy');
+    } catch (err) {}
+    document.body.removeChild(ta);
+    toast(ok ? '已复制' : '复制不了，请长按小票选择复制');
+  };
+  var hArm = 0;
+  $('hClear').onclick = function () {
+    if (Date.now() - hArm < 2500) {
+      day = { date: today, no: 1, orders: [] };
+      store.set('wcw-day', day);
+      closeSheets();
+      drawOrder();
+      toast('今日记录已清除');
+    } else {
+      hArm = Date.now();
+      toast('再按一次确认清除');
+    }
+  };
+  var sh = document.querySelectorAll('.sheet');
+  for (var i = 0; i < sh.length; i++)
+    sh[i].addEventListener('click', function (e) {
+      if (e.target === this) closeSheets();
+    });
+  drawCats();
+  drawDishes();
+  drawOrder();
+  return {
+    menu: M,
+    close: closeSheets,
+    toast: toast,
+    fit: fitTicket,
+    lines: function () {
+      return JSON.parse(JSON.stringify(order));
+    },
+    accept: function (lines) {
+      order = lines;
+      save();
+      rollover();
+      drawOrder();
+      if (window.innerWidth <= 710) $('ticket').scrollIntoView();
+      else $('lines').scrollTop = $('lines').scrollHeight;
+      toast('本单已更新，请核对菜品');
+    }
+  };
+};

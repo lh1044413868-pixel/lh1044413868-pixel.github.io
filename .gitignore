@@ -1,0 +1,9 @@
+node_modules/
+.wrangler/
+.dev.vars*
+.env*
+*.local
+*.secret*
+*密钥*.txt
+*.log
+test-results/

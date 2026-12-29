@@ -1,0 +1,14 @@
+{
+  "name": "wcw-staff-api",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "wrangler": "4.177.0",
+    "miniflare": "5.20261217.1",
+    "esbuild": "0.28.2"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "deploy": "wrangler deploy --no-autoconfig"
+  }
+}

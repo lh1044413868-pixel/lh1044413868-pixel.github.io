@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="254" viewBox="0 0 320 254" fill="none">
+  <defs>
+    <clipPath id="bowl"><path d="M50 148H270Q258 218 160 220Q62 218 50 148Z"/></clipPath>
+    <pattern id="waves" width="32" height="16" patternUnits="userSpaceOnUse">
+      <g stroke="#296044" stroke-width="1.4">
+        <path d="M0 16A16 16 0 0 1 32 16M4 16A12 12 0 0 1 28 16M8 16A8 8 0 0 1 24 16M12 16A4 4 0 0 1 20 16"/>
+      </g>
+    </pattern>
+  </defs>
+  <ellipse cx="160" cy="231" rx="111" ry="8" fill="#0C3328"/>
+  <path d="M39 120A121 121 0 0 1 281 120" stroke="#CAE0BC" stroke-dasharray="2 6" stroke-width="2" opacity=".7"/>
+  <circle cx="160" cy="128" r="101" fill="#F0C374"/>
+  <circle cx="160" cy="128" r="95" stroke="#174936" stroke-width="1.5"/>
+  <g fill="#FFF0CA" stroke="#174936" stroke-width="2">
+    <path d="M11 105h40a11 11 0 0 1 18-10 15 15 0 0 1 29 4h16a4 4 0 0 1 0 8H70a5 5 0 1 0 0 10h11v3H29a4 4 0 1 1 0-8h10a3 3 0 1 0 0-6Z"/>
+    <path d="M224 80h15a12 12 0 0 1 23-1 9 9 0 0 1 15 6h20a4 4 0 1 1 0 8h-52a3 3 0 1 0 0 6h23a4 4 0 0 1 0 8h-54a4 4 0 0 1 0-8h8a3 3 0 1 0 0-6h-7a6.5 6.5 0 0 1 0-13Z"/>
+  </g>
+  <g stroke="#18513A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M118 65 289 4l3 8-172 57Zm1 5L301 23l2 8-183 43Z" fill="#E96B43"/>
+    <path d="M267 12l3 7m4-10 3 7m2 13 2 6m5-8 2 7" stroke="#FCE8BA"/>
+    <g fill="#FFF0CA">
+      <path d="M122 141c2-24 16-35 8-62-8-23 31-40 41-17s-12 56 0 79"/>
+      <path d="M129 140c2-29 17-35 9-65-5-17 22-26 26-9 4 22-11 47-1 73"/>
+      <path d="M138 140c2-25 16-37 8-66-3-11 11-14 11-4 1 18-13 49-3 69"/>
+      <path d="M180 121c-15-23 9-30 0-51m10 40c-6-13 10-21 3-32" fill="none"/>
+      <path d="M76 151c1-27 28-40 49-27 13-16 43-15 59 2 17-14 52-11 64 23Z"/>
+    </g>
+    <path d="M91 140c3-11 21-17 32-9 14-13 42-15 61 4 14-14 35-12 49 3m-98-4c12-9 31-6 36 3m-17 0c-5-5-17-1-18 3"/>
+    <path d="M175 134c2-20 15-30 33-28 0 17-12 28-33 28Zm9-3 13-14" fill="#8EAD65"/>
+    <ellipse cx="114" cy="132" rx="19" ry="15" fill="#FFF2D0"/>
+    <ellipse cx="114" cy="132" rx="9" ry="7" fill="#EB7144"/>
+    <path d="m220 131 8-13 8 5-8 12Z" fill="#EF7249"/>
+    <path d="M125 212h70l-4 15h-62Z" fill="#F2BD6D"/>
+    <path d="M50 148H270Q258 218 160 220Q62 218 50 148Z" fill="#FFEFCD"/>
+    <g clip-path="url(#bowl)">
+      <rect x="46" y="164" width="230" height="34" fill="url(#waves)" stroke="none"/>
+      <path d="M55 160h210M70 200h180"/>
+    </g>
+    <rect x="43" y="140" width="234" height="13" rx="6.5" fill="#F8EBC4"/>
+    <circle cx="160" cy="182" r="28" fill="#D85234"/>
+    <circle cx="160" cy="182" r="23" stroke="#FFEAC0" stroke-width="1.5"/>
+    <path d="M145 173h8v16h-8zm15 1h12m-15 6h18m-9-12v28m-2-15q-1 6-10 12m13-12q2 6 10 11" stroke="#FFF0CC" stroke-width="3.2"/>
+  </g>
+</svg>
