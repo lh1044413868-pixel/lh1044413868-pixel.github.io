@@ -169,6 +169,131 @@ window.WcwTill = function (translate) {
   function canTranslate(note) {
     return note && note.trim() && !(/[\u3400-\u9fff]/.test(note) && /\s\/\s.*[a-z]/i.test(note));
   }
+  var seasonings = [
+    { zh: '盐', en: 'Salt', mentions: /[盐鹽咸鹹钠鈉]|salt|sodium/i },
+    { zh: '胡椒', en: 'Pepper', mentions: /[胡黑白]椒|椒[盐鹽]|pepper/i },
+    { zh: '番茄酱', en: 'Ketchup', mentions: /[番蕃]茄|西[红紅]柿|茄[汁酱醬]|ketch?up|catsup|tomatosauce|不[要放加][酱醬]|nosauce/i }
+  ];
+  function seasoningConflict(source, s) {
+    var compact = source.replace(/\s+/g, '');
+    return s.mentions.test(compact) || /不[要放加][调調]料|noseasoning|unseasoned/i.test(compact);
+  }
+  function seasonedNote(source, selected) {
+    if (!selected.length) return source;
+    var zh = [], en = [];
+    seasonings.forEach(function (s) {
+      if (selected.indexOf(s.zh) < 0) return;
+      zh.push(s.zh);
+      en.push(s.en);
+    });
+    var split = canTranslate(source) ? -1 : source.lastIndexOf(' / ');
+    if (split <= 0 || split + 3 >= source.length) split = -1;
+    var left = split < 0 ? source : source.slice(0, split);
+    var right = split < 0 ? '' : source.slice(split + 3);
+    return (left ? left + '；' : '') + zh.join('、') + ' / ' + (right ? right + '; ' : '') + en.join(', ');
+  }
+  // Only an exact pair of matching seasoning lists is editable by the buttons.
+  // All other text (including "少盐 / Less Salt") stays as the original note.
+  function noteParts(note) {
+    note = note || '';
+    var split = note.lastIndexOf(' / ');
+    if (split >= 0) {
+      var left = note.slice(0, split);
+      var right = note.slice(split + 3);
+      var z = left.lastIndexOf('；'), e = right.lastIndexOf('; ');
+      var source = (z < 0 ? '' : left.slice(0, z)) + (e < 0 ? '' : ' / ' + right.slice(0, e));
+      var selected = left.slice(z + 1).split('、');
+      if (selected[0] && seasonedNote(source, selected) === note) return { source: source, selected: selected };
+    }
+    return { source: note, selected: [] };
+  }
+  function seasoningButtons(k, selected) {
+    return '<div class="seasonings" role="group" aria-label="调料">' +
+      seasonings.map(function (s, i) {
+        return '<button type="button" data-season="' + i + '" data-line="' + k +
+          '" aria-pressed="' + (selected.indexOf(s.zh) >= 0) + '">' + s.zh + ' <small>' + s.en + '</small></button>';
+      }).join('') + '</div>';
+  }
+  function updateNote(input, k) {
+    var parts = noteParts(input.value);
+    order[k].note = input.value;
+    var row = input.parentNode.parentNode;
+    var buttons = row.querySelectorAll('[data-season]');
+    seasonings.forEach(function (s, i) {
+      buttons[i].setAttribute('aria-pressed', parts.selected.indexOf(s.zh) >= 0 ? 'true' : 'false');
+    });
+    var tools = row.querySelector('.translate-tools');
+    tools.hidden = !canTranslate(parts.source);
+    tools.innerHTML = '<button data-translate="' + k + '">AI 翻译备注</button>';
+    fitNote(input);
+    save();
+  }
+  function toggleSelection(parts, index) {
+    var s = seasonings[index];
+    var at = parts.selected.indexOf(s.zh);
+    if (at >= 0) parts.selected.splice(at, 1);
+    else {
+      if (seasoningConflict(parts.source, s)) return false;
+      parts.selected.push(s.zh);
+    }
+    return true;
+  }
+  function toggleSeasoning(button, k, index) {
+    var input = button.parentNode.parentNode.querySelector('.note');
+    var parts = noteParts(input.value);
+    if (!toggleSelection(parts, index)) {
+      toast('请直接修改原备注，避免调料要求冲突');
+      input.focus();
+      return;
+    }
+    input.value = seasonedNote(parts.source, parts.selected);
+    updateNote(input, k);
+  }
+  // Voice edits live on the temporary preview row, never on the live ticket.
+  function reviewSeasoning(head, row, action, changed) {
+    var parts = noteParts([action.zh, action.en].filter(Boolean).join(' / '));
+    var open = document.createElement('button'), panel = document.createElement('div');
+    open.type = 'button';
+    open.className = 'season-open';
+    open.textContent = '调料';
+    open.setAttribute('aria-expanded', 'false');
+    head.insertBefore(open, head.querySelector('.rv-skip'));
+    panel.hidden = true;
+    panel.innerHTML = seasoningButtons(0, parts.selected) + '<div role="status" class="season-tip"></div>';
+    row.insertBefore(panel, row.querySelector('.rv-edit'));
+    open.onclick = function () {
+      panel.hidden = !panel.hidden;
+      open.setAttribute('aria-expanded', String(!panel.hidden));
+      if (!panel.hidden && panel.getBoundingClientRect().bottom > $('voiceScroll').getBoundingClientRect().bottom) {
+        $('voiceScroll').scrollTop += row.getBoundingClientRect().top - $('voiceScroll').getBoundingClientRect().top;
+      }
+    };
+    panel.onclick = function (event) {
+      var b = closestBtn(event.target);
+      if (!b || !panel.contains(b)) return;
+      var index = +b.getAttribute('data-season'), tip = panel.querySelector('.season-tip');
+      if (!toggleSelection(parts, index)) {
+        tip.textContent = '已有相关要求，请先修改上面的点单内容再识别。';
+        return;
+      }
+      tip.textContent = '';
+      b.setAttribute('aria-pressed', String(parts.selected.indexOf(seasonings[index].zh) >= 0));
+      var note = seasonedNote(parts.source, parts.selected), pos = note.lastIndexOf(' / ');
+      action.zh = pos < 0 ? (/[\u3400-\u9fff]/.test(note) ? note : '') : note.slice(0,pos);
+      action.en = pos < 0 ? (action.zh ? '' : note) : note.slice(pos+3);
+      var label = row.querySelector('.rv-note');
+      if (!note && label) row.removeChild(label);
+      if (note) {
+        if (!label) {
+          label = document.createElement('div');
+          label.className = 'rv-note';
+          row.insertBefore(label, panel);
+        }
+        label.textContent = note;
+      }
+      changed();
+    };
+  }
   function fitTicket() {
     var notes = $('lines').querySelectorAll('.note');
     for (var i = 0; i < notes.length; i++) if (notes[i].value) fitNote(notes[i]);
@@ -197,6 +322,7 @@ window.WcwTill = function (translate) {
     $('lines').innerHTML = order.length
       ? order
           .map(function (l, k) {
+            var parts = noteParts(l.note);
             return (
               '<div class="ln"><div class="r1"><span class="nm">' +
               esc(l.en) +
@@ -221,8 +347,9 @@ window.WcwTill = function (translate) {
               '" rows="1" placeholder="备注 / Note">' +
               esc(l.note || '') +
               '</textarea></div>' +
+              seasoningButtons(k, parts.selected) +
               '<div class="translate-tools"' +
-              (canTranslate(l.note) ? '' : ' hidden') +
+              (canTranslate(parts.source) ? '' : ' hidden') +
               '><button data-translate="' +
               k +
               '">AI 翻译备注</button></div></div>'
@@ -361,10 +488,16 @@ window.WcwTill = function (translate) {
       closeSheets();
       return;
     }
+    if (d('season') !== null) {
+      toggleSeasoning(b, +d('line'), +d('season'));
+      return;
+    }
     if (d('translate') !== null) {
       var index = Number(d('translate')),
         line = order[index],
-        source = line.note.trim(),
+        parts = noteParts(line.note),
+        source = parts.source.trim(),
+        original = line.note,
         tools = b.parentNode;
       if (!source || source.length > 160) {
         toast('备注请控制在 160 字内');
@@ -373,14 +506,21 @@ window.WcwTill = function (translate) {
       b.disabled = true;
       b.textContent = '翻译中…';
       translate(source, function (error, result) {
-        if (!document.body.contains(b) || order[index] !== line || line.note.trim() !== source) return;
+        if (!document.body.contains(b) || order[index] !== line || line.note !== original) return;
         b.disabled = false;
         b.textContent = 'AI 翻译备注';
         if (error) {
           toast(error);
           return;
         }
-        var note = result.zh + ' / ' + result.en;
+        var translated = result.zh + ' / ' + result.en;
+        if (seasonings.some(function (s) {
+          return parts.selected.indexOf(s.zh) >= 0 && seasoningConflict(translated, s);
+        })) {
+          toast('翻译和已选调料可能冲突，请手动核对');
+          return;
+        }
+        var note = seasonedNote(translated, parts.selected);
         tools.innerHTML =
           '<p>' +
           esc(note) +
@@ -458,12 +598,7 @@ window.WcwTill = function (translate) {
   $('lines').addEventListener('input', function (e) {
     var k = e.target.getAttribute('data-k');
     if (k === null) return;
-    order[+k].note = e.target.value;
-    var tools = e.target.parentNode.nextElementSibling;
-    tools.hidden = !canTranslate(e.target.value);
-    tools.innerHTML = '<button data-translate="' + Number(k) + '">AI 翻译备注</button>';
-    fitNote(e.target);
-    save();
+    updateNote(e.target, +k);
   });
   $('phone').addEventListener('input', function (e) {
     var d = e.target.value.replace(/\D/g, '').slice(0, 10);
@@ -684,6 +819,7 @@ window.WcwTill = function (translate) {
   drawOrder();
   return {
     menu: M,
+    reviewSeasoning: reviewSeasoning,
     close: closeSheets,
     toast: toast,
     fit: fitTicket,

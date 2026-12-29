@@ -1,0 +1,58 @@
+.seasonings {
+  display: flex;
+  margin-top: 7px;
+}
+.seasonings button {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 3px 0;
+  border: 1px solid #ccd9cf;
+  border-radius: 8px;
+  background: #f8faf7;
+  color: var(--g);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.seasonings button + button {
+  margin-left: 6px;
+}
+.seasonings small {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+}
+.seasonings button[aria-pressed="true"] {
+  background: var(--g);
+  border-color: var(--g);
+  color: #fff;
+}
+.seasonings button[aria-pressed="true"]::before {
+  content: "";
+  position: absolute;
+  top: 9px;
+  left: 8px;
+  width: 5px;
+  height: 9px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.seasonings button:active {
+  opacity: .76;
+}
+.season-open{color:var(--g);background:var(--soft);font-weight:600;font-size:15px;border-radius:8px;min-height:44px;margin-right:6px;padding:0 10px;flex:none}
+.season-open[aria-expanded=true]{color:white;background:var(--g)}
+.season-tip{color:var(--r);font-size:14px}
+@media(max-width:420px){
+  .season-open{margin:0;font-size:14px;padding:0 7px}
+  .rv-head .rv-name{margin:0 6px}
+  .rv-head .rv-tag{font-size:13px;padding:3px 5px}
+  .rv-head .rv-skip{font-size:14px;padding:0 3px}
+  .rv-head .rv-zh{font-size:16px}
+}
+@media(max-width:360px){
+  .rv-item:not(.rv-remove) .rv-head .rv-tag{display:none}
+}

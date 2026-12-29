@@ -5,7 +5,7 @@
   var storageKey = 'wcw-session-v1';
   var till, session, expiryTimer, authenticating = false;
   var requestNumber = 0, upload, recording, clock, original, pending;
-  var book, proposal, learning, heard, edited;
+  var book, sync, proposal, learning, heard, edited;
   var pin = $('staffPin');
   var text = $('voiceText');
   var mic = $('micBtn');
@@ -35,7 +35,7 @@
     var xhr = new XMLHttpRequest();
     var form = data instanceof FormData;
     xhr.open('POST', api + route);
-    xhr.timeout = route === 'order' ? 55000 : 12000;
+    xhr.timeout = route === 'order' ? 55000 : route === 'words' ? 6500 : 12000;
     if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token);
     if (!form) xhr.setRequestHeader('Content-Type', 'application/json');
     xhr.onload = function () {
@@ -90,6 +90,15 @@
     try { storage = window.localStorage; } catch (e) {}
     book = window.WcwWords.create(till.menu, window.WcwLocal, storage);
     session = verified;
+    sync = window.WcwSync.create(book, storage, function (data, done) {
+      if (verified !== session) return;
+      post('words', data, verified.token, function (error, snapshot) {
+        if (verified !== session) return;
+        if (error === 'expired') { lock(message(error)); return; }
+        done(error, snapshot);
+      });
+    }, syncStatus, window.WcwWords);
+    sync.refresh();
     loginBusy(false);
     pin.value = '';
     $('loginError').textContent = '';
@@ -102,6 +111,8 @@
   }
   function lock(reason) {
     clearTimeout(expiryTimer);
+    if (sync) sync.stop();
+    sync = book = null;
     session = null;
     forget();
     closeVoice();
@@ -176,10 +187,15 @@
     }
   });
   document.addEventListener('visibilitychange', function () {
-    if (!document.hidden) checkExpiry();
+    if (!document.hidden) {
+      checkExpiry();
+      if (sync) sync.refresh();
+    }
   });
+  window.addEventListener('online', function () { if (sync) sync.refresh(); });
   window.addEventListener('pageshow', function (event) {
     if (event.persisted && session) {
+      sync.refresh();
       var token = session.token;
       post('session', {}, token, function (error) {
         if (session && session.token === token && error === 'expired') lock(message(error));
@@ -195,6 +211,9 @@
     pending = proposal = learning = heard = null;
     $('wordHint').textContent = '';
     hide($('wordHint'), true);
+    hide($('heardChange'), true);
+    $('heardInfo').textContent = '';
+    $('swapSauce').onclick = null;
     voice.classList.remove('reviewing');
     if (mic && !mic.disabled) $('micLabel').textContent = '开始录音';
     $('review').textContent = '';
@@ -219,10 +238,26 @@
     ['voiceMain', 'wordBook', 'wordPicker'].forEach(function (name) { hide($(name), name !== id); });
     voice.setAttribute('aria-labelledby', id === 'wordBook' ? 'wordsTitle' : id === 'wordPicker' ? 'pickTitle' : 'voiceTitle');
     if (id !== 'wordPicker') $('wordPicker').textContent = '';
-    if (id !== 'wordBook') $('wordList').textContent = '';
+    if (id !== 'wordBook') {
+      $('wordList').textContent = '';
+      $('wordList').lastData = '';
+    }
+  }
+  function syncStatus(result) {
+    var offline = result.status === 'offline', working = result.status === 'syncing';
+    var conflict = result.status === 'conflict';
+    $('syncBtn').disabled = working;
+    $('wordSync').className = offline || conflict ? 'warn' : '';
+    $('wordSync').textContent = working ? '正在同步发音库…' : offline ?
+      (result.pending ? result.pending + ' 条更改待同步，联网后会重试' : '暂时无法同步，正在使用本机记录') :
+      conflict ? '其他设备已更改同一叫法，已使用云端记录' : '已同步到云端';
+    if (offline && result.pending && result.memoryOnly) $('wordSync').textContent = '无法保存待同步更改，请保持页面打开并重新联网';
+    if (conflict || (offline && result.pending)) till.toast($('wordSync').textContent);
+    if (!working && !$('wordBook').hidden && $('wordList').lastData !== JSON.stringify(book.list())) renderWords();
   }
   function renderWords() {
     var list = $('wordList'), rows = book.list();
+    list.lastData = JSON.stringify(rows);
     list.textContent = rows.length ? '' : '暂时没有学到新叫法';
     rows.forEach(function (row) {
       var line = document.createElement('div'), name = document.createElement('strong');
@@ -238,7 +273,7 @@
       remove.setAttribute('data-forget','');
       remove.onclick = function () {
         if (remove.textContent === '删除') { remove.textContent = '确认删除'; return; }
-        if (!book.forget(row.alias)) { remove.textContent = '无法删除'; return; }
+        sync.forget(row.alias);
         edited = null;
         resetProposal();
         renderWords();
@@ -252,8 +287,10 @@
   $('wordsBtn').onclick = function () {
     panel('wordBook');
     renderWords();
+    sync.refresh();
     $('wordsBack').focus();
   };
+  $('syncBtn').onclick = function () { if (sync) sync.refresh(); };
   $('wordsBack').onclick = function () {
     panel('voiceMain');
     $('wordsBtn').focus();
@@ -272,6 +309,7 @@
   }
   $('voiceBtn').onclick = function () {
     if (!session || !voice.hidden) return;
+    sync.refresh();
     original = till.lines();
     resetProposal();
     setBusy('');
@@ -352,11 +390,45 @@
       if (!a.phrase || !a.remember || !book.learnable(a.phrase.alias, a.corrected)) return;
       var alias = a.phrase.alias;
       learning.push({alias:alias, id:a.id, corrected:!!a.corrected});
-      hints.push(a.corrected ? '确认后，本机会记住「' + alias + '」指' + book.item(a.id).zh :
-        '「' + alias + '」连续两次确认同一道菜后，本机会记住这个叫法');
+      hints.push(a.corrected ? '确认后，本店所有设备会记住「' + alias + '」指' + book.item(a.id).zh :
+        '「' + alias + '」连续两次确认同一道菜后，会在本店发音库启用');
     });
     $('wordHint').textContent = hints.join('。');
     hide($('wordHint'), !hints.length);
+  }
+  function explainChange(data) {
+    var source = data.rawText || data.text, info = [], swap = $('swapSauce');
+    var heardCajun = /cajun|卡真|卡珍|卡津/i.test(source);
+    var changedSauce = heardCajun && !/cajun|卡真|卡珍|卡津/i.test(data.text) && /ketchup/i.test(data.text);
+    var fries = data.actions.filter(function (a) { return a.id === 'app:8' && a.op === 'add'; });
+    if (fries.length === 1 && /(?:five|fries|薯条)\s*(?:with|add|加|配)\s*(?:cheese|芝士)/i.test(source)) {
+      info.push('已识别为 ' + fries[0].qty + ' 份芝士薯条');
+    }
+    hide(swap, true);
+    swap.onclick = null;
+    if (heardCajun && !/ketchup|番茄酱|catsup/i.test(source)) {
+      var target = changedSauce ? /ketchup/i : /cajun/i;
+      var sauces = data.actions.filter(function (a) { return a.op === 'add' && target.test(a.en); });
+      if (changedSauce && sauces.length) info.push('Cajun 已按番茄酱处理，请核对');
+      if (sauces.length === 1 && !data.unmatched.length) {
+        if (!changedSauce) info.push('当前为卡真调味，请核对');
+        hide(swap, false);
+        swap.textContent = changedSauce ? '改用卡真 Cajun' : '改用番茄酱 Ketchup';
+        swap.onclick = function () {
+          var current = proposal;
+          var choices = current.actions.filter(function (a) { return a.op === 'add' && target.test(a.en); });
+          if (choices.length !== 1) return;
+          var item = choices[0];
+          item.en = changedSauce ? item.en.replace(/ketchup/i, 'Cajun') : item.en.replace(/cajun(?: seasoning)?/i, 'Ketchup');
+          item.zh = changedSauce ? item.zh.replace(/[番蕃]茄[酱醬]/, '卡真') : item.zh.replace(/(?:卡真|卡津|卡珍)(?:调味料)?/, '番茄酱');
+          current.text = changedSauce ? current.text.replace(/ketchup/i, 'Cajun seasoning') :
+            current.text.replace(/cajun(?: seasoning)?|卡真|卡津|卡珍/i, 'ketchup');
+          review(current, '已更换调料', {manual:true});
+        };
+      }
+    }
+    $('heardInfo').textContent = info.join('。');
+    hide($('heardChange'), !info.length);
   }
   function review(data, localReason, flags) {
     var actions = data.actions, unknown = data.unmatched || [];
@@ -382,12 +454,13 @@
     notice(localReason ? localReason + '，请核对结果' : '请核对菜品、规格和中英文备注');
     window.WcwReview.mount($('review'), till.menu, original, data, function (state) {
       pending = state.result;
-      proposal = {text:data.text, actions:state.actions, unmatched:unknown, part:part};
+      proposal = {text:data.text, rawText:data.rawText, actions:state.actions, unmatched:unknown, part:part};
+      explainChange(proposal);
       planLearning(state);
       $('applyBtn').disabled = !pending;
       $('reviewInfo').className = state.error ? 'warn' : '';
       $('reviewInfo').textContent = state.error || '修改后小计  $' + pending.subtotal.toFixed(2);
-    });
+    }, till.reviewSeasoning);
     var heads = $('review').querySelectorAll('.rv-head');
     actions.forEach(function (a, i) {
       if (a.op === 'add') correctionButton(heads[i], i);
@@ -395,9 +468,24 @@
     if (part && missing) correctionButton($('review').querySelector('.rv-warning') || $('review'), 0);
     $('voiceScroll').scrollTop = 0;
   }
+  function preferred(input) {
+    var clean = window.WcwSpoken.normalize(input), match = book.resolve(clean, original);
+    if (match) return match;
+    // Prefer a complete menu parse for the known mixed-language phrases. Keep
+    // model handling for longer requests that the local grammar cannot cover.
+    if (clean !== input || /盐|鹽|胡椒|番茄酱|蕃茄酱|salt|pepper|ketchup|芝士薯条|cheese\s+fries/i.test(clean)) {
+      var parsed = window.WcwLocal.parse(till.menu, original, clean);
+      if (parsed.actions.length && !parsed.unmatched.length) return parsed;
+    }
+  }
   function propose(data, reason, audio, resolved) {
-    var match = resolved || book.resolve(data.text, original);
-    if (match) { data = match; reason = '已优先按发音库匹配'; }
+    var raw = data.rawText || data.text;
+    var match = resolved || preferred(raw);
+    if (match) {
+      data = match;
+      if (raw !== data.text) data.rawText = raw;
+      reason = '已按店内叫法和菜单匹配';
+    }
     var a = data.actions[0];
     var corrected = edited && book.extract(data.text) && a && edited.id !== a.id;
     review(data, reason, {audio:audio, part:corrected ? edited.part : null, corrected:!!corrected, remember:corrected || !match});
@@ -408,16 +496,33 @@
     if (!input) { notice('请先输入或听写点单内容', true); return; }
     resetProposal();
     text.blur();
-    propose(window.WcwLocal.parse(till.menu, original, input), reason || '已用本机菜单匹配');
+    var found = preferred(input);
+    if (found && found.text !== input) found.rawText = input;
+    propose(found || window.WcwLocal.parse(till.menu, original, input), reason || '已用本机菜单匹配', false, found);
   }
-  function recognize(audio, filename) {
+  function recognize(audio, filename, refreshed) {
     if (!session || voice.hidden || upload) return;
     var input = text.value.trim();
     if (!audio && !input) { notice('请先输入或听写点单内容', true); return; }
     var number = ++requestNumber;
     resetProposal();
+    if (!audio && !refreshed) {
+      // A tablet may have stayed on the input screen while another till
+      // corrected a name. Do not hold up ordering on a slow connection.
+      setBusy('loading');
+      var resume = function () {
+        clearTimeout(timer);
+        if (number !== requestNumber || voice.hidden || !session) return;
+        setBusy('');
+        recognize(null, null, true);
+      };
+      var timer = setTimeout(resume, 1400);
+      sync.refresh(resume);
+      return;
+    }
     if (!audio) {
-      var match = book.resolve(input, original);
+      var match = preferred(input);
+      if (match && match.text !== input) match.rawText = input;
       if (match) { text.blur(); propose(match, '', false, match); return; }
     }
     setBusy('loading');
@@ -444,6 +549,7 @@
   mic.onclick = function () {
     if (recording) { mic.disabled = true; recording.stop(); return; }
     if (!session || upload || voice.hidden) return;
+    sync.refresh();
     var number = ++requestNumber;
     text.value = '';
     edited = null;
@@ -485,9 +591,7 @@
     var next = pending.lines, save = learning;
     closeVoice();
     till.accept(next);
-    save.forEach(function (word) {
-      if (!book.learn(word.alias, word.id, word.corrected)) till.toast('本单已更新，发音库未能保存');
-    });
+    if (save.length) sync.learn(save);
   };
 
   // Keep fast taps on buttons working on older iPads without swallowing text selection.

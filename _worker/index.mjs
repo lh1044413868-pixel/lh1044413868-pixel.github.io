@@ -1,9 +1,11 @@
 import { DurableObject } from 'cloudflare:workers';
 import html from '../index.html';
 import { understand, translateNote } from './ai.mjs';
+import { prepareWords, syncWords } from './words.mjs';
 
 // Use the same menu as the till. A price is never supplied by the language model.
 const menu = JSON.parse(html.match(/<script id="menu"[^>]*>([\s\S]*?)<\/script>/)[1]);
+const dishIds = new Set(menu.flatMap(category => category.items.map((_, i) => category.id + ':' + i)));
 const origins = new Set([
   'https://lh1044413868-pixel.github.io',
   'https://lh1044413868-pixel-github-io.lh1044413868.workers.dev'
@@ -26,6 +28,10 @@ export class Staff extends DurableObject {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS failures (ip TEXT NOT NULL, at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS vocabulary (
+        fingerprint TEXT PRIMARY KEY, version INTEGER NOT NULL UNIQUE,
+        alias TEXT, id TEXT, ready INTEGER
+      );
     `);
   }
 
@@ -52,7 +58,7 @@ export class Staff extends DurableObject {
     return {status: 200, body: {token, expires}};
   }
 
-  async session(token, operation) {
+  async session(token, operation, changes) {
     const id = await sessionId(token, this.env.STAFF_PIN);
     const now = Date.now();
     const [row] = this.sql.exec('SELECT expires FROM sessions WHERE id=? AND expires>?', id, now).toArray();
@@ -60,6 +66,11 @@ export class Staff extends DurableObject {
     if (operation === 'logout') {
       this.sql.exec('DELETE FROM sessions WHERE id=?', id);
       return {status: 200, body: {ok:true}};
+    }
+    if (operation === 'words') {
+      // No await between checking the session, comparing versions and committing the snapshot.
+      const body = this.ctx.storage.transactionSync(() => syncWords(this.sql, changes, dishIds));
+      return body ? {status: 200, body} : failure(400, 'invalid');
     }
     return {status: 200, body: {expires:row.expires}};
   }
@@ -111,7 +122,18 @@ async function route(request, env, path) {
   const token = /^Bearer ([a-f0-9]{64})$/.exec(request.headers.get('Authorization') || '')?.[1];
   if (!token) return failure(401, 'expired');
   const session = await staff.session(token, path === '/api/logout' ? 'logout' : 'check');
-  if (session.status !== 200 || path !== '/api/order') return session;
+  if (session.status !== 200) return session;
+  if (path === '/api/words') {
+    if (type !== 'application/json') return failure(415, 'format');
+    let changes;
+    try {
+      const body = await (await bounded(request, 16384)).json();
+      changes = await prepareWords(body, dishIds, digest);
+    } catch (e) { return failure(e instanceof RangeError ? 413 : 400, 'invalid'); }
+    // Upload and hashing can take time. Recheck inside the object before any read/write.
+    return staff.session(token, 'words', changes);
+  }
+  if (path !== '/api/order') return session;
   if (!env.OPENAI_API_KEY) return failure(503, 'ai_unavailable');
 
   let lines, text, audio, note;
@@ -154,7 +176,7 @@ export default {
     const headers = {'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff', Vary:'Origin'};
     if (!origins.has(origin)) return new Response(null, {status:403, headers});
     headers['Access-Control-Allow-Origin'] = origin;
-    if (!['/api/login','/api/session','/api/logout','/api/order'].includes(path)) {
+    if (!['/api/login','/api/session','/api/logout','/api/order','/api/words'].includes(path)) {
       return new Response(null, {status:404, headers});
     }
     if (request.method === 'OPTIONS') {

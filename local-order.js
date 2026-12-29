@@ -7,13 +7,57 @@
     ['不要葱', 'No Scallions', /(?:不要(?:放)?葱(?:花)?|不[放加]葱(?:花)?|免葱|(?:no|without)(?:greenonions?|scallions?))$/],
     ['不要洋葱', 'No Onions', /(?:不要洋葱|不[放加]洋葱|(?:no|without)onions?)$/],
     ['少油', 'Less Oil', /(?:少油|少放油|lessoil|lightoil)$/],
-    ['少盐', 'Less Salt', /(?:少盐|少放盐|lesssalt|lightsalt)$/],
     ['不要味精', 'No MSG', /(?:不要(?:放)?味精|不[放加]味精|(?:no|without)msg)$/],
     ['不要辣', 'Not Spicy', /(?:不要辣|不辣|不[放加]辣|notspicy|nospice)$/],
     ['少辣', 'Mild', /(?:少辣|微辣|lessspicy|mild)$/],
-    ['加辣', 'Extra Spicy', /(?:加辣|特辣|extraspicy)$/],
-    ['酱汁另放', 'Sauce on the Side', /(?:酱汁?另放|sauceontheside)$/]
+    ['加辣', 'Extra Spicy', /(?:加辣|特辣|extraspicy)$/]
   ];
+
+  // Match whole kitchen instructions before their shorter forms. The ingredient
+  // check guards against appending e.g. “Extra Salt” to a “No Salt” ticket.
+  var seasonings = [
+    ['盐', 'Salt', '(?:食盐|盐|鹽|salt)'],
+    ['胡椒', 'Pepper', '(?:胡椒粉?|pepper)'],
+    ['番茄酱', 'Ketchup', '(?:(?:[番蕃]茄|西[红紅]柿)[酱醬]|(?:tomato)?ketchup|catsup)']
+  ];
+  var seasoning = '(?:' + seasonings.map(function (s) { return s[2]; }).join('|') + ')';
+  var negative = '(?:不要[放加]?|[别不][加放]|免|no|without)';
+  // “No salt and pepper” does not tell us unambiguously whether to add pepper.
+  var unclearScope = new RegExp(negative + seasoning + '(?:和|&|or)?' + seasoning + '(?![a-z])');
+  seasonings.forEach(function (ingredient) {
+    var zh = ingredient[0], en = ingredient[1], name = ingredient[2], check = new RegExp(name, 'i');
+    function add(cn, us, pattern) { notes.push([cn, us, new RegExp(pattern + '$'), check]); }
+    add('不要' + zh, 'No ' + en, negative + name);
+    add('少' + zh, 'Less ' + en, '(?:少[放加点]?|少一点|less|light|easyon)' + name);
+    add('多放' + zh, 'Extra ' + en, '(?:多[放加点]?|多一点|extra|more)' + name);
+    add(zh + '另放', en + ' on the Side', '(?:' + name + '(?:另放|单放|分开[放装]?|放旁边|on(?:the)?side|separately)|(?:另放|sideof)' + name + ')');
+    add(zh, en, '(?:加上?|放|要|配)?' + name);
+  });
+  notes.push(['酱汁另放', 'Sauce on the Side', /(?:酱汁?另放|sauceontheside)$/]);
+
+  function noteUpdate(line) {
+    var a = action('update', 0, '', -1, 0);
+    var old = (line.note || '').trim(), slash = old.indexOf(' / ');
+    if (slash > 0) {
+      a.zh = old.slice(0, slash);
+      a.en = old.slice(slash + 3);
+    } else if (/[\u3400-\u9fff]/.test(old)) a.zh = old;
+    else a.en = old;
+    return a;
+  }
+
+  function appendNotes(a, found) {
+    for (var i = 0; i < found.length; i++) {
+      var note = found[i];
+      if (note[3] && note[3].test(a.zh + ' ' + a.en)) {
+        if (a.zh.split('、').indexOf(note[0]) >= 0 && a.en.split(', ').indexOf(note[1]) >= 0) continue;
+        return false;
+      }
+      a.zh += (a.zh ? '、' : '') + note[0];
+      a.en += (a.en ? ', ' : '') + note[1];
+    }
+    return true;
+  }
 
   // Resolve the shop's spoken names before interpreting 七 or five as a quantity.
   function fries(text) {
@@ -50,6 +94,8 @@
         if (/\(\d+\)$/.test(it.en)) names.push(it.en.replace(/\s*\(\d+\)$/, ''));
         if (/^Roast Pork /.test(it.en)) names.push(it.en.slice(6));
         if (/^House Special /.test(it.en)) names.push(it.en.replace('House Special', 'House'));
+        if (it.en === 'Pepper Steak w. Onion') names.push('Pepper Steak');
+        if (it.en === 'Chicken w. Broccoli') names.push('Chicken Broccoli');
         if (it.zh === '云吞汤') names.push('云吞', 'won ton soup');
         if (it.zh === '炸鸡翅') {
           names.push('鸡翅', 'chicken wing', 'wing');
@@ -68,6 +114,7 @@
             if (!label) return;
             register(name + label, opt);
             if (/^[大小]$|^套餐$|^午餐$/.test(label)) register(label + name, opt);
+            if (/^(套餐|午餐)$/.test(label)) register(name + ' with ' + label, opt);
             if (label === '单点') register(name + ' plain', opt);
             if (/^配/.test(label)) {
               var side = o.l.slice(label.length).trim().replace('F.R.', 'Fried Rice').replace('L.M.', 'Lo Mein');
@@ -93,6 +140,9 @@
   function dishKey(q) {
     var wings = /^(?:炸?鸡翅|(?:fried)?(?:chicken)?wing)$/.test(q.rest);
     if (/^(?:只|piece)/.test(q.unit)) return wings ? '炸鸡翅每只' : '';
+    // “Five chicken wings” counts individual wings; “five orders of chicken
+    // wings” counts platters. An unqualified name still needs clarification.
+    if (q.qty && !q.unit && /^(?:fried)?chickenwing$/.test(q.rest)) return '炸鸡翅每只';
     if (wings && !/^(?:份|order)/.test(q.unit)) return '';
     return q.rest;
   }
@@ -114,6 +164,8 @@
         return m.item.en === line.en && m.item.zh === line.zh && (m.opt < 0 || m.item.o[m.opt].l === line.opt);
       });
       var byNote = notes.some(function (note) {
+        // “Cancel ketchup” is not a request to remove a whole dish.
+        if (note[3] && !/的(?:那份|这份|那个)/.test(s)) return false;
         return !q.rest.replace(note[2], '') && (line.note || '').split(/[,，、;；/]/).some(function (part) {
           return key(part) && !key(part).replace(note[2], '');
         });
@@ -132,6 +184,7 @@
 
   function parse(menu, lines, text, dictionary) {
     var map = catalog(menu), actions = [], unmatched = [], pending, last, editing = false;
+    var updatingNote = false, conflict = false;
     var personal = Object.create(null);
     // Only exact dish names can be substituted. Let the same parser handle
     // quantities, options, notes, editing context and sides for the whole order.
@@ -171,12 +224,14 @@
       }
       if (editing && !/^(?:再来|再加|再要|add\s+)/i.test(raw)) return unknown(raw);
       editing = false;
-      var zh = [], en = [], m;
+      var found = [], m;
       do {
+        // Prefer the entire dish name, including a possible “Salt & Pepper”.
+        if (map[s] || map[quantity(s).rest] || personal[s] || personal[quantity(s).rest]) break;
         m = notes.filter(function (note) { return note[2].test(s); })[0];
         if (m) {
-          s = s.replace(m[2], '').replace(/with$/, '');
-          zh.unshift(m[0]); en.unshift(m[1]);
+          s = s.replace(m[2], '').replace(/(?:with|&)$/, '');
+          found.unshift(m);
         }
       } while (m);
       var q = quantity(s.replace(/^(?:其中|另外|另)/, ''));
@@ -194,11 +249,17 @@
         })) return unknown(raw);
         a = action('add', -1, first.id, first.opt, q.qty || 1);
         actions.push(a);
-        pending = zh.length ? null : a;
+        pending = found.length ? null : a;
       } else {
         // “Two large beef fried rice, one no scallions, one less oil.”
         a = q.qty ? pending : last;
-        if (!a || !zh.length || q.qty > a.qty) return unknown(raw);
+        if (!a && !q.qty && !actions.length && !unmatched.length && lines.length === 1 &&
+            found.length && found.every(function (note) { return note[3]; })) {
+          updatingNote = true;
+          a = noteUpdate(lines[0]);
+          actions.push(a);
+        }
+        if (!a || !found.length || q.qty > a.qty) return unknown(raw);
         if (q.qty && a.qty > q.qty) {
           a.qty -= q.qty;
           a = action('add', -1, a.id, a.opt, q.qty);
@@ -209,20 +270,25 @@
           pending = null;
         }
       }
-      if (zh.length) {
-        a.zh += (a.zh ? '、' : '') + zh.join('、');
-        a.en += (a.en ? ', ' : '') + en.join(', ');
-      }
+      if (!appendNotes(a, found)) conflict = true;
       last = a;
     }
     // A value meal can include several commas in its printed name.
-    var spoken = fries(text), full = key(spoken);
+    var spoken = fries(text)
+      .replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d{1,2})(?:\s*[,，]\s*\1\b)+(?=\s+[a-z])/gi, '$1')
+      .replace(/(?:[\s.,，。!！]+(?:and\s+)?(?:that['’]?s (?:it|all)|thanks?|thank you|就这些|就这样))+[\s.,，。!！]*$/i, '');
+    var full = key(spoken);
     if (map[full] || map[quantity(full).rest]) clause(spoken);
+    else if (unclearScope.test(full)) unknown(text);
     else spoken.replace(/(sweet|hot|rice|jack)\s+and\s+(sour|spicy|gravy|jill)/gi, '$1 & $2')
-        .replace(/([饭面汤卷翅鸡虾牛葱油辣盐精条])\s*(?=(?:其中|另外|另)?(?:\d+|[一两二三四五六七八九十]+)[个份只碗])/g, '$1，')
+        .replace(/\bsalt\s+and\s+pepper\b/gi, 'salt & pepper')
+        .replace(/([饭面汤卷翅鸡虾牛葱油辣盐精条椒酱放]|salt|pepper|ketchup)\s*(?=(?:其中|另外|另)?(?:\d+|[一两二三四五六七八九十]+)[个份只碗])/gi, '$1，')
         .replace(/薯条\s*(?=(?:[大小]份?)?(?:芝士)?薯条)/g, '薯条，')
         .replace(/(再来|再加|再要|还有|然后)/g, '，$1').replace(/(还有|然后)/g, '')
         .split(/[，,、。；;！!？?\n]+|\band\b|和/gi).forEach(clause);
+    if (conflict || (updatingNote && (actions.length !== 1 || unmatched.length))) {
+      return {text:text, actions:[], unmatched:[text]};
+    }
     return {text:text, actions:actions, unmatched:unmatched};
   }
 

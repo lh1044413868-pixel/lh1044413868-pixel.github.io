@@ -44,7 +44,7 @@
       remember = node(label, 'input', 'check');
       remember.type = 'checkbox';
       remember.checked = true;
-      node(label, 'span', 'label', '确认点单后，在本机记住这个叫法');
+      node(label, 'span', 'label', '确认点单后，同步到本店发音库');
     }
     var back = node(foot, 'button', 'cancel', '取消');
     close.onclick = back.onclick = function () {

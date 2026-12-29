@@ -32,7 +32,7 @@
     }
   }
 
-  function mount(container, menu, lines, proposal, onChange) {
+  function mount(container, menu, lines, proposal, onChange, reviewSeasoning) {
     container.textContent = '';
     var actions = JSON.parse(JSON.stringify(proposal.actions));
     var unknown = proposal.unmatched || [], ignored = false;
@@ -98,6 +98,7 @@
       var note = (a.zh === a.en ? a.zh : [a.zh, a.en].filter(Boolean).join(' / ')) || (old && old.note);
       if (!removing && note) node(row, 'div', 'note', note);
       var edit = node(row, 'div', 'edit');
+      if (adding && reviewSeasoning) reviewSeasoning(head, row, a, changed);
       var options = node(edit, 'div', 'options'), choices = [], select;
       function price(o) {
         return old && item.en === old.en && item.zh === old.zh && o.l === old.opt ? old.p : o.p;

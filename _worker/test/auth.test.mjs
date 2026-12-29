@@ -85,11 +85,13 @@ function fixture(t, { bindings = {}, fault } = {}) {
       const serialized = new Response(body);
       h['Content-Type'] = serialized.headers.get('Content-Type');
       body = new Uint8Array(await serialized.arrayBuffer());
+    } else if (body instanceof ReadableStream) {
+      h['Content-Type'] = 'application/json';
     } else {
       h['Content-Type'] = 'application/json';
       body = JSON.stringify(body);
     }
-    const r = await worker.dispatchFetch('https://worker.local/api/' + route, { method, headers: h, body });
+    const r = await worker.dispatchFetch('https://worker.local/api/' + route, { method, headers: h, body, duplex:'half' });
     const raw = await r.text();
     let data;
     try {
@@ -142,7 +144,7 @@ test('CORS allows only legitimate preflight and origin, never calls upstream wit
   });
   assert.equal(denied.status, 403);
   assert.ok(!denied.headers.has('access-control-allow-origin'));
-  for (const route of ['session', 'logout', 'order']) {
+  for (const route of ['session', 'logout', 'order', 'words']) {
     for (const token of [undefined, '0'.repeat(64)]) {
       const r = await call(route, { body: ticket, token });
       if (route === 'logout' && r.status === 200 && r.data.ok) continue; // idempotent logout
@@ -178,6 +180,7 @@ test('leading zero PIN, independent sessions, remember duration and revocation',
   assert.equal((await call('logout', { token })).data.ok, true);
   fail(await call('session', { token }), [401]);
   fail(await call('order', { token, body: ticket }), [401]);
+  fail(await call('words', { token }), [401]);
   assert.equal((await call('session', { token: permanent.token })).status, 200);
   assert.deepEqual(out, []);
 });
@@ -188,7 +191,125 @@ test('expired synthetic session cannot order', async (t) => {
   await db.exec('UPDATE sessions SET expires = ?', Date.now() - 1000);
   fail(await call('session', { token }), [401]);
   fail(await call('order', { token, body: ticket }), [401]);
+  fail(await call('words', { token }), [401]);
   assert.deepEqual(out, []);
+});
+const initial = {version:0, rows:[], conflict:false};
+const suggestion = {op:'confirm', alias:'叉休凡', id:'fr:2', base:0};
+
+async function books(t) {
+  const f = fixture(t, {bindings:{OPENAI_API_KEY:''}});
+  t.after(() => assert.deepEqual(f.out, []));
+  const first = (await f.issue()).token, second = (await f.issue(true)).token;
+  function device(token) {
+    return async (...changes) => {
+      const response = await f.call('words', {token, body:changes.length ? {changes} : {}});
+      assert.equal(response.status, 200, response.data.error);
+      assert.match(response.headers.get('cache-control'), /no-store/);
+      return response.data;
+    };
+  }
+  return {...f, first, second, a:device(first), b:device(second)};
+}
+test('store vocabulary uses login, CORS and current session even after a slow upload', async t => {
+  const {call, first, b} = await books(t);
+  const preflight = await call('words', {method:'OPTIONS'});
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), ORIGIN);
+  const body = {changes:[suggestion]};
+  assert.equal((await call('words', {token:first, body, origin:'https://untrusted.invalid'})).status, 403);
+  fail(await call('words', {body}), [401]);
+  const ready = Promise.withResolvers(), finish = Promise.withResolvers();
+  const stream = new ReadableStream({
+    async pull(controller) {
+      const bytes = new TextEncoder().encode(JSON.stringify(body));
+      controller.enqueue(bytes.slice(0, 5));
+      ready.resolve();
+      await finish.promise;
+      controller.enqueue(bytes.slice(5));
+      controller.close();
+    }
+  });
+  const uploading = call('words', {token:first, body:stream});
+  await ready.promise;
+  try {
+    assert.equal((await call('logout', {token:first})).status, 200);
+  } finally {
+    finish.resolve();
+  }
+  fail(await uploading, [401]);
+  fail(await call('words', {token:first, body}), [401]);
+  assert.deepEqual(await b(), initial);
+});
+test('matching confirmations from two devices count once per version, corrections are immediate', async t => {
+  const {a,b} = await books(t);
+  assert.deepEqual(await a(), initial);
+  const pending = {version:1, rows:[{alias:'叉休凡', id:'fr:2', ready:false}], conflict:false};
+  assert.deepEqual(await a(suggestion, suggestion), pending);
+  assert.deepEqual(await b(suggestion), pending);
+  const ready = {version:2, rows:[{alias:'叉休凡', id:'fr:2', ready:true}], conflict:false};
+  assert.deepEqual(await b({...suggestion, base:1}), ready);
+  assert.deepEqual(await a(suggestion), ready);
+  assert.deepEqual(await a({...suggestion, base:2, id:'fr:4'}), {...ready,conflict:true});
+  const correction = {...suggestion,op:'correct',id:'fr:4',base:2};
+  const current = {version:3, rows:[{alias:'叉休凡', id:'fr:4', ready:true}], conflict:false};
+  assert.deepEqual(await a(correction), current);
+  assert.deepEqual(await a(correction), current);
+  assert.deepEqual(await b({...suggestion, op:'correct',base:2}), {...current,conflict:true});
+  assert.deepEqual(await b(), current);
+});
+test('concurrent corrections preserve one winner; stale unrelated words are still saved', async t => {
+  const {a,b} = await books(t);
+  const first = {...suggestion,op:'correct',alias:'char-Faan'};
+  const second = {...first,alias:"Char'faan",id:'fr:4'};
+  const responses = await Promise.all([a(first), b(second)]);
+  assert.deepEqual(responses.map(r=>r.conflict).sort(), [false,true]);
+  assert.deepEqual(responses[0].rows, responses[1].rows);
+  const [winner] = responses[0].rows;
+  const loser = winner.id === first.id ? second : first;
+  const result = await b({...loser,alias:'CHAR FAAN'}, {...first,alias:'茶烧反'});
+  assert.deepEqual(result, {version:2,conflict:true,rows:[{alias:'茶烧反',id:'fr:2',ready:true},winner]});
+  assert.deepEqual(await a({op:'forget',alias:'CHAR FAAN',base:0}), result);
+});
+test('imports never promote or resurrect words, deletion retains only a hash and its revision', async t => {
+  const {a,b,storage} = await books(t);
+  const incoming = {...suggestion,op:'import',ready:false};
+  const pending = {version:1,rows:[{alias:incoming.alias,id:'fr:2',ready:false}],conflict:false};
+  assert.deepEqual(await a(incoming), pending);
+  assert.deepEqual(await b({...incoming,ready:true,base:1}), pending);
+  const forget = {op:'forget',alias:incoming.alias,base:1};
+  const deleted = {...initial,version:2};
+  assert.deepEqual(await a(forget), deleted);
+  assert.deepEqual(await b(forget), deleted);
+  assert.deepEqual(await b({...incoming,base:2}), {...deleted,conflict:true});
+  assert.deepEqual(await b({...suggestion,op:'correct',base:1}), {...deleted,conflict:true});
+  const db = await storage();
+  const [row] = await db.exec('SELECT * FROM vocabulary');
+  assert.match(row.fingerprint, /^[a-f0-9]{64}$/);
+  assert.deepEqual(row, {fingerprint:row.fingerprint,version:2,alias:null,id:null,ready:null});
+  const approved = await a({...suggestion,op:'correct',base:2});
+  assert.deepEqual(approved, {version:3,rows:[{alias:incoming.alias,id:'fr:2',ready:true}],conflict:false});
+  const migrated = await b({...incoming,alias:'茶烧反',ready:true});
+  assert.deepEqual(migrated.rows, [{alias:'茶烧反',id:'fr:2',ready:true},...approved.rows]);
+});
+test('invalid fields, too many changes, private text, fixed terms or bad menu IDs reject the whole batch', async t => {
+  const {call,first,b} = await books(t);
+  const invalid = [
+    null, [], {}, {...suggestion,id:'fr:999'}, {...suggestion,op:'invent'}, {...suggestion,base:1},
+    {...suggestion,base:-1}, {...suggestion,base:0.2}, {...suggestion,base:'0'},
+    {...suggestion,ready:true}, {...suggestion,op:'forget'}, {...suggestion,op:'import'},
+    {...suggestion,op:'import',ready:1}, {...suggestion,note:'extra'}, {...suggestion,alias:23},
+    ...['电话 0000000000','for Test Person','不要葱','七 five','分FIVE','薯条','鸡翅配虾炒饭',
+      '加胡椒','Cajun','ketchup','a'.repeat(25)].map(alias=>({...suggestion,alias}))
+  ];
+  const send = body => call('words', {token:first,body});
+  for (const bad of invalid) fail(await send({changes:[suggestion,bad]}), [400]);
+  for (const body of [null, [], {changes:null}, {changes:[suggestion], text:'extra'},
+    {changes:Array(51).fill(suggestion)}]) fail(await send(body), [400]);
+  fail(await send({changes:[{...suggestion, alias:'x'.repeat(20000)}]}), [413]);
+  fail(await send(new FormData()), [415]);
+  assert.deepEqual(await b(), initial);
+  assert.equal((await send({changes:Array(50).fill(suggestion)})).data.version, 1);
 });
 function audioFile(type, filename, bytes) {
   const form = new FormData();

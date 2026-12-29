@@ -1,4 +1,4 @@
-// A device dictionary stores short dish aliases, never whole orders or recordings.
+// Shared by the register and the Worker. Match short dish aliases only.
 (function () {
   'use strict';
   var storageKey = 'wcw-words-v1';
@@ -14,6 +14,8 @@
   }
   function safe(value) {
     if (typeof value !== 'string' || !/^[a-z\u3400-\u9fff][a-z\u3400-\u9fff '-]*$/i.test(value)) return false;
+    if (value !== value.trim() || /[\r\n]/.test(value) || /^(?:[七分]five|(?:芝士)?薯条)$/i.test(key(value))) return false;
+    if (/^[零一二两三四五六七八九十]|[盐醬酱]|胡椒|卡真|卡津|茄汁|番茄|蕃茄|西红柿|salt|pepper|ketch(?:u|a)p|catsup|cajun/i.test(key(value))) return false;
     if (value.length > 24 || key(value).length < 2 || value.split(/\s+/).length > 3) return false;
     if (value.replace(/[^\u3400-\u9fff]/g, '').length > 8) return false;
     // Reject contact details, spoken numbers, instructions, sides and customizations.
@@ -45,6 +47,7 @@
 
   function create(menu, local, storage) {
     var items = Object.create(null), official = Object.create(null);
+    var memory;
     menu.forEach(function (category) {
       category.items.forEach(function (dish, i) {
         items[category.id + ':' + i] = dish;
@@ -52,6 +55,7 @@
       });
     });
     function list() {
+      if (memory) return memory.slice();
       try {
         var rows = JSON.parse(storage.getItem(storageKey));
         if (Array.isArray(rows)) return rows.filter(function (r) {
@@ -65,8 +69,19 @@
       try {
         if (rows.length) storage.setItem(storageKey, JSON.stringify(rows));
         else storage.removeItem(storageKey);
+        memory = null;
         return true;
-      } catch (e) { return false; }
+      } catch (e) { memory = rows.slice(); return false; }
+    }
+    function replace(rows) {
+      var clean = [];
+      rows.forEach(function (r) {
+        var item = r && items[r.id];
+        if (item && safe(r.alias) && typeof r.ready === 'boolean') {
+          clean.push({alias:r.alias, id:r.id, zh:item.zh, en:item.en, ready:r.ready});
+        }
+      });
+      return write(clean);
     }
     function forget(alias) {
       return write(list().filter(function (r) { return key(r.alias) !== key(alias); }));
@@ -124,10 +139,10 @@
       var result = local.parse(menu, lines, text, dictionary);
       return dictionary.matched || builtIn !== text ? result : null;
     }
-    return {list:list, learn:learn, forget:forget, resolve:resolve, extract:extract, parts:parts, action:action,
+    return {list:list, replace:replace, learn:learn, forget:forget, resolve:resolve, extract:extract, parts:parts, action:action,
       learnable:learnable, item:function (id) { return items[id]; }};
   }
-  var api = {create:create, extract:extract};
+  var api = {create:create, extract:extract, key:key, safe:safe};
   if (typeof module === 'object' && module.exports) module.exports = api;
   else window.WcwWords = api;
 })();

@@ -67,6 +67,16 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .word-row div{min-width:0;flex:1}
 .word-row small{display:block;color:var(--mute);font-size:14px}
 .word-row button{color:var(--r);min-height:44px;min-width:48px;margin-left:6px}
+.sync-row,#heardChange{display:flex;align-items:center;justify-content:space-between;line-height:1.45;color:var(--g);font-size:15px}
+.sync-row{margin:4px 0 6px}
+#syncBtn,#swapSauce{font-size:15px;background:var(--soft);color:var(--g);min-height:44px;padding:0 10px;margin-left:8px;flex:none;border-radius:8px;font-weight:600}
+#syncBtn:disabled{opacity:.6}
+#wordSync.warn{color:#95420d}
+#heardChange{background:#fff3df;border-radius:10px;margin:9px 0 4px;padding:9px 12px;color:#773707;flex-wrap:wrap}
+#heardInfo{flex:1 1 200px;overflow-wrap:break-word}
+#swapSauce{background:white;border:1px solid #ddbd89;margin:4px 0 4px 6px}
+#seasonGuide{color:var(--g);font-size:15px;margin:12px 0 4px}
+.reviewing #seasonGuide{display:none}
 @media(max-width:420px){
   #wordsBtn,#voiceCancel,.correct-name{font-size:14px;padding:0 6px;min-width:38px}
   #voiceSheet .voice-head h2{font-size:17px}
@@ -169,6 +179,13 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   .dish{padding:9px}
 }
 @media(max-width:360px){pre.rc{font-size:12px}}
+@media(min-width:711px) and (max-height:810px){
+  .reviewing #voiceMain .voice-head,.reviewing #voiceMain .voice-footer{padding-top:6px;padding-bottom:6px}
+  .reviewing #voiceScroll{padding-top:9px;padding-bottom:9px}
+  .reviewing #review .rv-item{padding:7px 0}
+  .reviewing #heardChange{padding:4px 10px;margin-top:6px}
+  .reviewing #voiceStatus{margin-top:7px}
+}
 @media print{
   body.locked #printArea,#staffGate,#counter{display:none!important}
 }
