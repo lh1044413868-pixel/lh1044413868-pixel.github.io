@@ -5,6 +5,7 @@
   var LIMIT = limits.seconds, MAX_BYTES = limits.audioBytes, RATE = limits.wavRate;
   var UNSUPPORTED = '此浏览器不能录音，请用 Safari 或 Chrome 打开，或用键盘听写。';
   var INTERRUPTED = '录音已中断，请重新录音。';
+  var RECOVERED = '录音已中断，仅识别中断前录到的内容，请核对。';
   var EMPTY = '没有录到声音，请再试一次。';
   var TOO_BIG = '录音太大，请分开说。';
   var SEGMENT_SECONDS = 20;
@@ -269,12 +270,15 @@
       if (cancelled) return;
       if (error) callbacks.onError(error);
       else if (split) callbacks.onStop();
+      else if (blob && stopError) callbacks.onAudio(blob, filename, RECOVERED);
       else if (blob) callbacks.onAudio(blob, filename);
     }
 
     function interrupt() {
-      if (!split || state === 'waiting') return finish(INTERRUPTED);
+      if (state === 'waiting') return finish(INTERRUPTED);
       if (state !== 'recording') return;
+      // A lost track or a hidden page ends the recording, but never discard
+      // captured audio. Only cancel() intentionally throws away a full take.
       stopError = INTERRUPTED;
       stop();
     }
@@ -306,7 +310,7 @@
       else sealNative();
     }
     function stop() {
-      if (state === 'waiting') return finish();
+      if (state === 'waiting') return finish(split ? null : EMPTY);
       if (state !== 'recording') return;
       state = 'stopping';
       clearTimeout(timer);
@@ -317,7 +321,7 @@
       } else {
         var blob = pcm.wav();
         if (blob) finish(null, blob, 'order.wav');
-        else finish(EMPTY);
+        else finish(stopError || EMPTY);
       }
     }
     function ready() {
@@ -328,25 +332,31 @@
       callbacks.onReady();
     }
 
-    // A MediaRecorder timeslice may lack a container header. Finalize each
-    // file and start the next encoder on the same stream immediately. Encoders
-    // can finish out of order, so deliver only from the front of the queue.
+    // A full take has one encoder, with no timeslice. Wait for its final
+    // dataavailable before delivering. Only continuous() rotates encoders.
     function sealNative() {
       clearTimeout(cutTimer);
       var part = active;
       active = null;
-      part.timer = setTimeout(function () { finish(INTERRUPTED); }, 10000);
+      function stalled() {
+        // Some encoders send the final file but never fire stop on track loss.
+        if (split || !part.bytes) return finish(INTERRUPTED);
+        stopError = INTERRUPTED;
+        part.done = true;
+        drainNative();
+      }
+      part.timer = setTimeout(stalled, 10000);
       try {
         if (part.recorder.state !== 'inactive') part.recorder.stop();
         if (state === 'recording') recordNative();
-      } catch (error) { finish(INTERRUPTED); }
+      } catch (error) { stalled(); }
     }
     function drainNative() {
       while (pending.length && pending[0].done) {
         var part = pending.shift();
         detach(part);
         if (!part.bytes) {
-          if (!split) return finish(EMPTY);
+          if (!split) return finish(stopError || EMPTY);
           continue;
         }
         var mime = part.parts[0].type || part.recorder.mimeType || type;
@@ -372,7 +382,7 @@
       recorder.onstop = function () {
         if (state === 'done') return;
         if (active === part) {
-          if (!split) return finish(INTERRUPTED);
+          // A native recorder can stop by itself before the track ends.
           active = null;
           stopError = INTERRUPTED;
           state = 'stopping';
@@ -437,7 +447,9 @@
     inputApi = microphoneApi();
     var type = nativeType(), Audio = audioContext();
     // iOS requires this inside the original tap, before asynchronous permission.
-    if (Audio && (split || type === null)) {
+    // Phone speaker hints can use WAV. Normal full takes prefer the device
+    // encoder, and both paths still return one recording at the end.
+    if (Audio && (split || type === null || callbacks.preferPcm === true)) {
       try {
         context = new Audio();
         wakeContext();

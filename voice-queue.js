@@ -68,7 +68,7 @@
       function track(key) {
         if (!key || job.manual) return;
         recent = recent.filter(function (r) { return r.key !== key; });
-        recent.push({key:key, number:job.number, created:now, role:role || ''});
+        recent.push({key:key, number:job.number, position:job.position, created:now, role:role || ''});
         if (recent.length > 8) recent.shift();
       }
       if (result.recount) {
@@ -94,13 +94,18 @@
         }
         var match = before.refs[hit.target], row = before.lines[hit.target];
         var changed = hit.reason === 'quantity' || (row.pending && a.opt >= 0) || (!row.note && !!(a.en || a.zh));
-        conflict = conflict || changed;
+        // All sentences from a full recording share one capture timestamp.
+        // A distant repeat may actually be a new portion. Ask before merging.
+        var distant = !changed && !result.checkOnly && role !== 'staff' && recent.some(function (r) {
+          return r.key === match.key && r.number === job.number && job.position - r.position > 4;
+        });
+        conflict = conflict || changed || distant;
         var add = copy(a);
         delete add.phrase;
         add.remember = false;
         repeats.push({id:job.id + '-' + i, key:match.key, action:add, text:job.text, role:role,
-          old:row.n, review:changed, number:job.number});
-        if (!changed) last = focusKey = match.key;
+          old:row.n, review:changed || distant, distant:distant, number:job.number});
+        if (!changed && !distant) last = focusKey = match.key;
       });
       var next = plan.append(menu, original, actions, focusKey, applied, job.id);
       // A size/note edit creates a new plan key for the same row. Carry
@@ -240,7 +245,17 @@
       if (turns) job.record.turns = turns;
       if (!options.split) return;
       var parts = options.split(text, turns);
-      if (!parts || !parts.length || parts.length > 60) return;
+      if (!parts || !parts.length) return;
+      // Never flatten speaker labels or unresolved speech into a single
+      // unguarded order. Retain any overflow as explicit text for review.
+      if (parts.length > 60) {
+        var meaningful = parts.filter(function (p) { return !p.chatter; });
+        parts = meaningful.length ? meaningful : [parts[0]];
+        if (parts.length > 60) {
+          var rest = parts.slice(60).map(function (p) { return p.text; }).join('，');
+          parts = parts.slice(0,60).concat([{text:rest, uncertain:true, multi:true}]);
+        }
+      }
       var offset = jobs.indexOf(job);
       parts.forEach(function (part, i) {
         var step = job;
@@ -251,6 +266,7 @@
         }
         step.text = part.text;
         step.part = part;
+        step.position = i;
       });
     }
     function upload(job) {

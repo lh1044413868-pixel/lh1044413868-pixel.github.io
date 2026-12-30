@@ -7,7 +7,7 @@
   var recording, clock, original, pending, conversation, mode = '';
   var book, sync, proposal, retryId;
   var requests = [], history = [], learning = [], dismissed = [];
-  var phone = false, lastCut = -Infinity, lastStop = -Infinity;
+  var phone = false, lastStop = -Infinity;
   var splitSoda = {}, recoveryOpen = null, playing, hintStep = {};
   var fileCheck, selecting;
   var roles = {customer:'可能是客人', staff:'可能是店员', background:'疑似旁人', unknown:'未分清'};
@@ -330,6 +330,8 @@
     $('voiceBtn').setAttribute('aria-label', '开始语音点单');
     $('voiceBtn').classList.remove('recording');
     $('voiceBtnLabel').textContent = '语音点单';
+    mic.className = '';
+    $('micLabel').textContent = '开始录音';
     text.value = '';
     $('swapSauce').onclick = null;
     splitSoda = {};
@@ -430,8 +432,8 @@
     });
   }
   function phoneHint() {
-    return phone ? '说话人仅供参考，点原话核对' : mode === 'recording' ?
-      '停顿自动分段 · 可边说边点菜单' : '接电话时开启，辅助区分客人和店员';
+    return phone ? '短录音可提示说话人，长录音请核对复述' : mode === 'recording' ?
+      '停顿会继续录 · 说完点停止' : '每次最长 5 分钟，停止后整段识别';
   }
   $('phoneMode').onclick = function () {
     if (!conversation) return;
@@ -443,7 +445,7 @@
   function duration(s) { return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2); }
   function micProblem() {
     var r = window.WcwRecorder;
-    if (!r || !r.supported || !r.continuous) return 'script';
+    if (!r || !r.supported || !r.start) return 'script';
     return r.supported() ? '' : r.missing ? r.missing() : 'media';
   }
   function micHelp(reason) {
@@ -455,11 +457,11 @@
     hide($('safariCopy'), !safari);
     hide($('clipImport'), !reason || !!retryId);
     if (!reason) return;
-    $('openSafari').href = 'https://lh1044413868-pixel.github.io/?v=11';
+    $('openSafari').href = 'https://lh1044413868-pixel.github.io/?ipad=13';
     $('micReason').textContent = reason === 'script' ? '录音组件未加载，处理完当前订单后请刷新。' :
       reason === 'insecure' ? '需要通过 HTTPS 打开网站才能使用麦克风。' :
-      safari ? (home ? '主屏幕窗口无法录音。' : '当前窗口无法录音。') +
-        '请用 Safari 打开。若没有跳转，复制网址到 Safari 地址栏。' :
+      safari ? (home ? '旧图标无法录音。请用 Safari 打开下方网址，点「分享」再选「添加到主屏幕」。' :
+        '当前窗口无法录音，请复制网址到 Safari 地址栏。') :
       reason === 'context' ? '当前浏览器无法录音，请换用支持录音的浏览器。' :
         '当前窗口无法使用麦克风，请在浏览器中直接打开网站。';
   }
@@ -510,7 +512,7 @@
       if (!session || conversation !== active) return;
       mode = '';
       if (!valid) {
-        notice('录音无法读取或超过 5 分钟，请换一段。', true);
+        notice('录音无法读取或超过 5 分钟，请换一个文件。', true);
         refresh(active.state());
         return;
       }
@@ -536,12 +538,11 @@
     var active = mode === 'recording', starting = mode === 'waiting', stopping = mode === 'stopping';
     var hasItems = history.length || proposal.actions.length;
     mic.disabled = starting || stopping || mode === 'file';
+    $('phoneMode').disabled = stopping;
     $('chooseClip').disabled = !!mode;
     mic.className = active ? 'recording' : '';
     $('voiceBtnLabel').textContent = active ? '录音中' : '语音点单';
     $('voiceBtn').classList.toggle('recording', active);
-    hide($('cutBtn'), !active);
-    $('cutBtn').disabled = !active;
     if (!active) $('micLabel').textContent = starting ? '等待麦克风…' : stopping ? '正在停止…' :
       !available ? '用键盘听写' : hasItems ? '继续录音' : '开始录音';
     if (!active) {
@@ -560,27 +561,28 @@
     if (mode || !session || !conversation || $('voiceMain').hidden || Date.now() - lastStop < 350) return;
     stopClip();
     recoveryOpen = null;
-    lastCut = -Infinity;
     if (micProblem()) {
       showInput(true);
       micHelp(micProblem());
       text.focus({preventScroll:true});
       return;
     }
-    var active = conversation;
+    var active = conversation, finished = false;
     sync.refresh();
     checkpoint();
     mode = 'waiting';
     if (!text.value.trim()) showInput(false);
     notice('');
     refresh(active.state());
-    function ended(reason) {
-      if (active !== conversation) return;
+    function ended(reason, blob, filename) {
+      if (finished || active !== conversation) return;
+      finished = true;
       if (mode === 'recording' || mode === 'stopping') lastStop = Date.now();
       clearInterval(clock);
       mode = '';
       recording = null;
-      refresh(active.state());
+      if (blob && blob.size) active.audio(blob, filename, phone);
+      else refresh(active.state());
       $('voiceScroll').scrollTop = 0;
       if (reason) {
         notice(reason, true);
@@ -590,31 +592,34 @@
       }
     }
     var control;
-    try { control = window.WcwRecorder.continuous({
+    try { control = window.WcwRecorder.start({
+      // Keep a single uncut WAV where possible so the phone switch still
+      // works when tapped after recording has already started.
+      preferPcm:true,
       onReady:function () {
-        if (active !== conversation) return;
+        if (finished || active !== conversation || mode !== 'waiting') return;
         mode = 'recording';
         controls();
         var start = Date.now();
         function tick() {
           if (active !== conversation || mode !== 'recording') return;
-          var elapsed = Math.min(limits.seconds, Math.floor((Date.now() - start) / 1000));
+          var elapsed = Math.min(limits.seconds, Math.max(0, Math.floor((Date.now() - start) / 1000)));
           var remaining = limits.seconds - elapsed;
-          $('micLabel').textContent = '停止 · ' + duration(elapsed);
+          $('micLabel').textContent = '停止录音 · ' + duration(elapsed) + ' / ' + duration(limits.seconds);
           $('voiceHint').className = remaining <= 30 ? 'ending' : '';
-          $('voiceHint').textContent = remaining <= 30 ? '还剩 ' + remaining + ' 秒，停止后可继续录音' :
+          $('voiceHint').textContent = remaining <= 30 ? '还剩 ' + remaining + ' 秒自动识别，可继续录音补充' :
             phoneHint();
         }
         tick();
         clock = setInterval(tick, 1000);
       },
-      onSegment:function (blob, name) {
-        if (conversation === active && blob && blob.size) active.audio(blob, name, phone);
+      onAudio:function (blob, name, warning) {
+        if (blob && blob.size) ended(warning || '', blob, name);
+        else ended('没录到声音，请再试一次或用键盘听写。');
       },
-      onStop:function () { ended(''); },
-      onError:ended
+      onError:function (reason) { ended(reason); }
     }); } catch (e) { ended('无法启动录音，请用 Safari 打开并允许使用麦克风。'); }
-    if (active === conversation && mode) recording = control;
+    if (!finished && active === conversation && mode) recording = control;
   }
   mic.onclick = function () {
     if (!mode) { startRecording(); return; }
@@ -624,11 +629,6 @@
     clearInterval(clock);
     controls();
     recording.stop();
-  };
-  $('cutBtn').onclick = function () {
-    if (mode !== 'recording' || !recording || Date.now() - lastCut < 350) return;
-    lastCut = Date.now();
-    recording.cut();
   };
   function newPanel(byMic) {
     if (!session) return;
@@ -889,23 +889,23 @@
   function showRecovery(state) {
     var errors = $('queueErrors'), progress = $('queueProgress'), failed = state.errors;
     var unheard = failed.filter(function (e) { return e.error === 'ai_audio' && !e.text; });
-    var pendingCount = state.waiting, active = mode === 'recording';
+    var pendingCount = state.waiting;
     stopClip();
     errors.textContent = progress.textContent = '';
     progress.className = failed.length ? 'has-errors' : '';
     if (!failed.length) {
       recoveryOpen = null;
       hide(errors, true);
-      progress.textContent = pendingCount ? pendingCount + ' 段处理中' :
-        active && history.length ? '已识别 ' + history.length + ' 段' : '';
+      progress.textContent = pendingCount ? '正在识别，请稍候…' : '';
       hide(progress, !progress.textContent);
       return;
     }
     var expanded = recoveryOpen === null ? !mode && !unheard.length && failed.length === 1 : recoveryOpen;
     hide(progress, false);
     hide(errors, !expanded);
-    var label = failed.length + (unheard.length === failed.length ? ' 段没听清' : ' 段需重试');
-    if (pendingCount) label += ' · ' + pendingCount + ' 段处理中';
+    var label = (failed.length > 1 ? failed.length + ' 项' : '') +
+      (unheard.length === failed.length ? '没听清' : '需重试');
+    if (pendingCount) label += ' · 识别中';
     var toggle = button(progress, label + (expanded ? '  收起 ⌃' : '  查看 ⌄'), function () {
       recoveryOpen = !expanded;
       showRecovery(conversation.state());
@@ -925,36 +925,38 @@
     failed.forEach(function (error) {
       var row = entry(errors, 'div', '', 'failed-segment');
       if (error.error !== 'ai_audio' || error.text) entry(row, 'div', error.text || message(error.error), 'failure-detail');
-      entry(row, 'strong', '第 ' + error.number + ' 段');
+      var which = history.length > 1 ? '第 ' + error.number + ' 条' : error.text ? '这句话' : '这次录音';
+      entry(row, 'strong', which);
       if (!mode && conversation.clip(error.id)) {
         var play = button(row, '回放', function () { listen(error.id, play); });
-        play.setAttribute('aria-label', '回放第 ' + error.number + ' 段');
+        play.setAttribute('aria-label', '回放' + which);
       }
       var again = button(row, '重试', function () { conversation.retry(error.id); });
       again.disabled = !!retryId;
       again.setAttribute('data-retry', error.id);
-      again.setAttribute('aria-label', '重试第 ' + error.number + ' 段');
+      again.setAttribute('aria-label', '重试' + which);
       button(row, '补文字', function () {
         if (text.value.trim() && retryId !== error.id) { notice('请先处理输入框里的文字', true); return; }
         retryId = error.id;
         text.value = error.text || '';
-        $('typeLabel').textContent = '用文字替换第 ' + error.number + ' 段';
-        $('localBtn').textContent = '本机匹配这段';
+        $('typeLabel').textContent = '用文字替换' + which;
+        $('localBtn').textContent = '匹配补充内容';
         hide($('parseBtn'), true);
         hide($('cancelReplace'), false);
         recoveryOpen = false;
         showRecovery(conversation.state());
         showInput(true);
         text.focus();
-      }).setAttribute('aria-label', '用文字补第 ' + error.number + ' 段');
+      }).setAttribute('aria-label', '用文字补' + which);
     });
     if (!mode && !pendingCount && unheard.length && !retryId) {
       var box = entry(errors, 'div', '', 'exclude-clips');
       var count = unheard.length, clips = unheard.map(function (e) { return e.id; });
-      var skip = button(box, '口误或杂音 · 不计这 ' + count + ' 段', function () {
+      var skip = button(box, count === 1 ? '口误或杂音 · 不计入' : '不计入这 ' + count + ' 条录音', function () {
         stopClip();
         box.textContent = '';
-        entry(box, 'strong', '第 ' + unheard.map(function (e) { return e.number; }).join('、') + ' 段没有要点的菜？');
+        entry(box, 'strong', (history.length === 1 ? '这次录音' :
+          '第 ' + unheard.map(function (e) { return e.number; }).join('、') + ' 条录音') + '没有要点的菜？');
         button(box, '返回', function () { showRecovery(conversation.state()); });
         button(box, '确认不计入', function () {
           if (!mode && conversation && !retryId) conversation.excludeUnheard(clips);
@@ -968,7 +970,7 @@
     list.textContent = '';
     history.forEach(function (h) {
       var label = h.excluded ? '已核对 · 不计入' : h.text || (state.errors.some(function (e) { return e.id === h.id; }) ? '需重试' : '转写中…');
-      var row = entry(list, 'div', '第 ' + h.number + ' 段 · ');
+      var row = entry(list, 'div', history.length > 1 ? '第 ' + h.number + ' 条 · ' : '');
       if (h.turns && h.turns.length) {
         h.turns.forEach(function (turn, i) {
           if (i) row.appendChild(document.createElement('br'));
@@ -976,7 +978,7 @@
           row.appendChild(document.createTextNode(turn.text));
         });
       } else row.appendChild(document.createTextNode(label));
-      if (h.deferred) row.appendChild(document.createTextNode('（等前段重试）'));
+      if (h.deferred) row.appendChild(document.createTextNode('（等待前一条重试）'));
     });
     $('toggleText').textContent = !$('voiceInput').hidden ? '收起' : history.length ? '原话' : '文字';
     showRecovery(state);
@@ -1053,7 +1055,7 @@
       }
       if (r.review) {
         button(row, '保留原项', function () { decide('keep'); });
-        button(row, item.qty === r.action.qty ? '采用这句' : '改为 ' + r.action.qty + unit, function () { decide('replace'); });
+        if (!r.distant) button(row, item.qty === r.action.qty ? '采用这句' : '改为 ' + r.action.qty + unit, function () { decide('replace'); });
       }
       button(row, '再加 ' + r.action.qty + unit, function () { decide('add'); });
     });
@@ -1186,10 +1188,10 @@
       hide($('findSize'), !sizes && !brands);
       $('findSize').textContent = brands ? '待选汽水品牌 ↑' : sizes + ' 项待选规格 ↑';
       hide($('unmatchedCount'), !unknown.length);
-      $('unmatchedCount').textContent = unknown.length + ' 段未计入';
+      $('unmatchedCount').textContent = unknown.length + ' 项未计入';
       hide($('reviewInfo'), !!(sizes || brands));
       $('reviewInfo').className = errors || choices || (state.error && count) ? 'warn' : '';
-      $('reviewInfo').textContent = errors ? '还有 ' + errors + ' 段待核对' : choices ? choices + ' 项需核对复述' :
+      $('reviewInfo').textContent = errors ? '还有 ' + errors + ' 项待核对' : choices ? choices + ' 项需核对复述' :
         state.result ? '小计 $' + state.result.subtotal.toFixed(2) : count ? state.error :
         now.waiting ? '正在识别…' : mode ? '录音中' : '没有待确认的菜';
       hide($('voiceEmpty'), !!(count || history.length || unknown.length || !voice.hidden && !$('voiceInput').hidden));

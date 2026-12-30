@@ -51,7 +51,7 @@
     (turns && turns.length ? turns : [{text:text,role:''}]).forEach(function (turn) {
       var raw = turn.text.trim(), role = turn.role;
       if (!raw) return;
-      if (role === 'background' || /\[听不清\]/.test(raw)) {
+      if (role === 'background') {
         segments.push({text:raw, role:role, uncertain:true});
         return;
       }
@@ -60,8 +60,15 @@
         segments.push({text:raw, role:'background', uncertain:true});
         return;
       }
-      var pieces = correction.test(clean) || namedTotal.test(clean) ? [clean] : clauses.split(raw);
+      // A long take can include one unclear phrase between complete dishes.
+      // Keep the marker with its own clause, never drop the entire recording.
+      var unclear = /\[听不清\]/;
+      var pieces = !unclear.test(raw) && (correction.test(clean) || namedTotal.test(clean)) ? [clean] : clauses.split(raw);
       pieces.forEach(function (s) {
+        if (unclear.test(s)) {
+          segments.push({text:s, role:role, uncertain:true});
+          return;
+        }
         segments.push({text:s, role:role, chatter:chatter.test(s), multi:!!multi});
       });
     });

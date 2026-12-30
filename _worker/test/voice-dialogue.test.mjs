@@ -29,6 +29,31 @@ function session(original = []) {
   return {q,uploads,audio,lines:()=>order.apply(menu,original,q.state().actions).lines};
 }
 
+test('an unclear phrase in a full recording keeps clear dishes on either side, but blocks an ambiguous cancellation', () => {
+  const {q,audio,uploads} = session();
+  audio(['unknown','一份春卷。小云吞汤。[听不清]。那个不要了。Five chicken wings. Two Cokes.']);
+  assert.equal(uploads.length,1);
+  assert.equal(q.state().history.length,1);
+  assert.deepEqual(q.state().unknown.map(u=>u.text),['[听不清]','那个不要了']);
+  assert.deepEqual(q.state().actions.map(a=>[a.id,a.qty]),[['app:0',1],['soup:0',1],['wings:0',5],['drink:0',2]]);
+});
+
+test('a distant repeated dish in a single recording requires a decision', () => {
+  const {q,audio} = session();
+  audio(['unknown','一份春卷。一份虾卷。五只鸡翅。小云吞汤。两瓶可乐。一份春卷。']);
+  assert.equal(q.state().repeats.length,1);
+  assert.equal(q.state().repeats[0].review,true);
+  assert.equal(q.state().actions.length,5);
+});
+
+test('long recordings with many acknowledgements preserve speaker labels and never charge background speech', () => {
+  const {q,audio} = session();
+  audio(['customer','谢谢。'.repeat(59)+'一份春卷。'],['background','三份小云吞汤']);
+  assert.equal(q.state().history.length,1);
+  assert.deepEqual(q.state().actions.map(a=>[a.id,a.qty]),[['app:0',1]]);
+  assert.deepEqual(q.state().unknown.map(u=>u.text),['三份小云吞汤']);
+});
+
 test('a bilingual speakerphone order counts each item once and applies a spoken change of total once', () => {
   const {q,audio,lines} = session();
   audio(['customer','Two shrimp rolls.']);

@@ -3,8 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="WCW点单">
+<!-- iOS 12 home-screen web apps lack microphone access. New bookmarks
+     should launch the working Safari page instead of a standalone app. -->
+<meta name="apple-mobile-web-app-capable" content="no">
+<meta name="apple-mobile-web-app-title" content="WCW语音点单">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; connect-src https://wcw-staff-api.lh1044413868.workers.dev; img-src 'self' data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <link rel="icon" href="bowl.svg">
@@ -92,7 +94,7 @@ html,body,button,input,.dish,.cats{touch-action:manipulation}
 body{-webkit-user-select:none;user-select:none}
 input{-webkit-user-select:text;user-select:text}
 </style>
-<link rel="stylesheet" href="staff.css?v=11">
+<link rel="stylesheet" href="staff.css?v=13">
 <link rel="stylesheet" href="seasoning.css?v=5">
 <link rel="stylesheet" href="review.css?v=10">
 <link rel="stylesheet" href="word-picker.css?v=10">
@@ -170,7 +172,6 @@ input{-webkit-user-select:text;user-select:text}
     </div>
     <div id="recordBar">
       <button type="button" id="micBtn"><span id="micLabel">开始录音</span></button>
-      <button type="button" id="cutBtn" hidden>下一段</button>
       <a id="openSafari" target="_blank" rel="noopener noreferrer" hidden>在 Safari 打开</a>
     </div>
     <div id="phoneBar">
@@ -188,7 +189,7 @@ input{-webkit-user-select:text;user-select:text}
         <strong id="micReason"></strong>
         <div id="safariCopy" hidden>
           <button id="copySite" type="button">复制网址</button>
-          <span>lh1044413868-pixel.github.io</span>
+          <span>lh1044413868-pixel.github.io/?ipad=13</span>
         </div>
         <span>也可点输入框，用键盘上的麦克风听写，说完点「识别文字」。</span>
       </div>
@@ -216,9 +217,9 @@ input{-webkit-user-select:text;user-select:text}
       <p id="wordHint" hidden></p>
       <div id="baseTicket" hidden></div>
       <div id="voiceEmpty">
-        <strong>可以连续说菜名</strong>
-        <p>停顿约 1.5 秒会自动分段。店里嘈杂时，点「下一段」。录音时也能手点菜单。</p>
-        <p>接电话时点「电话免提」，尝试区分客人和店员。说「再来」可明确加单。</p>
+        <strong>说完点「停止录音」</strong>
+        <p>中途停顿也会继续录。每次最长 5 分钟，停止后整段识别。录音时可以手点菜单。</p>
+        <p>说「再来」可以加单。接电话时可开「电话免提」，长录音请自行核对复述。</p>
       </div>
       <p id="voicePrivacy">录音和点单文字由 AI 处理，请勿说出客人隐私。确认前不写入账单。</p>
     </div>
@@ -273,15 +274,15 @@ input{-webkit-user-select:text;user-select:text}
 <script src="word-sync.js"></script>
 <script src="word-picker.js?v=10"></script>
 <script src="voice-limits.js"></script>
-<script src="recorder.js?v=11"></script>
+<script src="recorder.js?v=13"></script>
 <script src="voice-plan.js?v=10"></script>
 <script src="voice-focus.js?v=10"></script>
 <script src="voice-clauses.js?v=10"></script>
 <script src="voice-repeat.js?v=7"></script>
-<script src="voice-dialogue.js?v=12"></script>
-<script src="voice-queue.js?v=10"></script>
+<script src="voice-dialogue.js?v=13"></script>
+<script src="voice-queue.js?v=13"></script>
 <script src="review.js?v=10"></script>
 <script src="till.js?v=9"></script>
-<script src="staff.js?v=11"></script>
+<script src="staff.js?v=13"></script>
 </body>
 </html>
