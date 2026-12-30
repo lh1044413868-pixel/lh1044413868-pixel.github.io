@@ -7,7 +7,8 @@
   function create(options) {
     var menu = options.menu, original = options.original;
     var jobs = [], history = [], sequence = 0, segment = 0;
-    var seed = {actions:[], focusKey:null, unknown:[], blocked:false, repeats:[], recent:[]}, view = copy(seed);
+    var seed = {actions:[], focusKey:null, unknown:[], blocked:false, repeats:[], recent:[],
+      sodas:[], sodaFocus:null}, view = copy(seed);
     var index = 0, closed = false, parsing = false, busy = false;
     function state() {
       var errors = [], waiting = 0, preview = view;
@@ -21,6 +22,7 @@
         }
       });
       return {waiting:waiting, errors:errors, actions:preview.actions, focusKey:preview.focusKey,
+        sodas:view.sodas, sodaFocus:view.sodaFocus,
         unknown:view.unknown, blocked:view.blocked, repeats:view.repeats, history:history, busy:!!(waiting || errors.length || parsing)};
     }
     function notify() {
@@ -33,6 +35,10 @@
     }
     function context() {
       var ctx = plan.context(menu, original, view.actions, view.focusKey);
+      if (view.sodas.length) {
+        ctx.sodas = view.sodas;
+        ctx.sodaFocus = view.sodaFocus;
+      }
       if (view.blocked) { ctx.blocked = true; ctx.focus = -1; }
       return ctx;
     }
@@ -78,7 +84,7 @@
         } else unknown.push(job.text);
       }
       result.actions.forEach(function (a, i) {
-        var hit = !job.manual && options.repeat && options.repeat(menu, eligible, a, job.text, role,
+        var hit = !job.manual && !result.soda && options.repeat && options.repeat(menu, eligible, a, job.text, role,
           recent.length ? recent[recent.length - 1].role : '');
         if (!hit) {
           if (result.checkOnly) unknown.push(job.text);
@@ -119,10 +125,27 @@
       view.recent = recent;
       view.actions = next.actions;
       view.focusKey = next.focusKey;
+      if (result.soda) {
+        var change = result.soda;
+        var position = change.key ? view.sodas.map(function (s) { return s.key; }).indexOf(change.key) : -1;
+        view.sodas = view.sodas.slice();
+        if (position >= 0) view.sodas.splice(position, 1);
+        if (change.next) {
+          view.sodas.splice(position < 0 ? view.sodas.length : position, 0, copy(change.next));
+        }
+        view.sodaFocus = change.next ? change.next.key : null;
+        // Never direct a sauce or cancellation to the last food while
+        // waiting for a brand. No synthetic line goes to the order engine.
+        if (view.sodaFocus || !applied.length) {
+          view.focusKey = null;
+          view.blocked = true;
+        }
+      } else if (applied.length || last || unknown.length || conflict) view.sodaFocus = null;
       if (unknown.length || conflict) {
         view.blocked = true;
         view.focusKey = null;
-      } else if (applied.length || last) {
+        view.sodaFocus = null;
+      } else if (!view.sodaFocus && (applied.length || last)) {
         view.blocked = !view.focusKey && applied.some(function (a) { return a.op === 'remove'; });
       }
       unknown.forEach(function (phrase, i) {
@@ -135,6 +158,11 @@
       // Ordinary additions don't need another paid menu call if an earlier
       // upload is repaired. Never reuse a row index against a different bill.
       var data = job.result;
+      // A previous failed clip might contain a quantity and ice instructions
+      // for what first appeared to be a stand-alone brand.
+      if (options.soda && !job.manual && data && (data.soda || data.actions.some(function (a) {
+        return options.soda.ids.indexOf(a.id) >= 0;
+      }))) return false;
       return job.manual || (data && data.actions.length && !data.unmatched.length &&
         data.actions.every(function (a) { return a.op === 'add'; }) &&
         !/那个|这个|上一|刚才|再来|一样|改|换|不要|取消|它|加一|同样|\b(it|that|another|same|last|more|instead|change|remove|cancel)\b/i.test(job.text));
@@ -157,7 +185,11 @@
       try {
         if (job.part.chatter || job.part.uncertain) {
           received(null, {text:job.text, actions:[], unmatched:job.part.uncertain ? [job.text] : []});
-        } else options.parse(job.text, ctx, job.local, received, job.part);
+        } else {
+          var soda = options.soda && options.soda.parse(menu, ctx, job.text, job.id);
+          if (soda) received(null, soda);
+          else options.parse(job.text, ctx, job.local, received, job.part);
+        }
       }
       catch (err) { if (settled) throw err; received('ai_invalid'); }
     }
@@ -234,6 +266,7 @@
       adopt:function (actions, focus, unknown, repeats, blocked) {
         if (closed || state().busy) return false;
         seed = copy({actions:actions, focusKey:focus, unknown:unknown, repeats:repeats || view.repeats,
+          sodas:view.sodas, sodaFocus:focus ? null : view.sodaFocus,
           recent:view.recent, blocked:typeof blocked === 'boolean' ? blocked : view.blocked});
         jobs = [];
         replay();
@@ -254,6 +287,21 @@
       manual:function (action) {
         if (closed) return;
         register(null, '', '', true, {text:'', actions:[action], unmatched:[]});
+        pump();
+      },
+      chooseSoda:function (key, id, one) {
+        if (closed || !options.soda || state().busy) return;
+        var row = view.sodas.filter(function (s) { return s.key === key; })[0];
+        if (!row) return;
+        var qty = one ? 1 : row.qty, rest = null, actions = [];
+        if (id) {
+          var a = options.soda.choice(menu,row,id,qty);
+          if (!a) return;
+          actions.push(a);
+          if (qty < row.qty) { rest = copy(row); rest.qty -= qty; }
+        }
+        register(null, '', '', true, {text:'', actions:actions, unmatched:[],
+          soda:{key:key,next:rest}});
         pump();
       },
       retry:function (id, replacement) {

@@ -36,7 +36,8 @@ const instructions = `你是中餐外卖店的双语点单员。将用户数据�
 - focus 是刚点或刚修改的行号，省略或 -1 表示没有指定。明确点名的菜优先。没有点名、只说“那个、刚才那个、它、that one”或只补充要求时，使用有效的 focus。比如“那个改大的”只 update 该行，spoken="大"、备注留空保留原备注；“那个不要了”只 remove 该行；“加番茄酱”只给该行追加备注。未指定份数时 qty=0 表示整行。没法确定目标时列入 unmatched。
 - 明确把已有菜的数量改为某数时，按原行 n 计算差额。减少用 remove，只删除差额。增加用 add，只增加差额并沿用菜、规格和备注。不可用 update.qty 表示最终数量。
 - opt 取该菜所属组的数字。只有一种规格取0，多种规格且没有明确选择务必填-1让店员点选。修改只改备注时 opt=-1 保留原规格。小/小份/small/pint 与大/大份/large/quart 分清。套餐和午餐与普通大、小份分清。拼盘“配/with”是一个选项，如炸鸡翅配虾炒饭只加一行。单只鸡翅与一份鸡翅分清。
-- 饮料 drink 单列。杯、瓶、罐、听和 cans/bottles of 是量词，two Cokes 是两份可乐。Coke、Pepsi、Sprite、Canada Dry 分清，Mountain Dew 即 Mtn Dew，Ice Tea 即 Iced Tea，Ginger Ale 即 Canada Dry。只说饮料、汽水或柠檬水没说具体种类或颜色，列入 unmatched，不猜口味。不能用普通可乐替代零度或无糖可乐。保留少冰、去冰等备注。
+- 饮料 drink 单列。杯、瓶、罐、听和 cans/bottles of 是量词，two Cokes 是两份可乐。原话须有具体名称：可乐 Coke、雪碧 Sprite、激浪 Mountain Dew（Mtn Dew）、加拿大干姜汽水 Canada Dry（Ginger Ale）、百事 Pepsi。Ice Tea 即 Iced Tea。保留少冰、去冰等备注。
+- 汽水、soda、soft drink 只表示类别。没说品牌，或柠檬水没说颜色，原样将该短语连数量放进 unmatched。无糖、零度、Diet、Zero、苏打水等未售品种也只列入 unmatched。source 须包含完整品牌和口味，不把 Pepsi Cola 拆成 Coke，不把 soda water 拆成 Water，不借用另一杯或原单的品牌。其他明确的菜和饮料照常保留。
 - 只有明确说特惠餐盒、餐盒、Meal Box 或相应菜名加 Set 时才选 meal，不将普通菜、Combo 套餐或 Lunch 午餐升级为餐盒。虾捞面、虾芙蓉蛋的午餐选择专门的虾午餐，不要选成鸡捞面、叉烧芙蓉蛋。
 - 蒸虾每份有21只或23只，蒸饺、煎饺有8个或10个。十个水饺或十个蒸饺都是一份蒸饺（10个），21只蒸虾也是对应包装一份，qty=1。只说水饺指原来的8个。包装件数不清或不在菜单（如九个水饺）列入 unmatched。
 - 儿童餐的食品件数不计作份数。儿童餐配芝士薯条只选择这道菜的配芝士薯条选项，不另加薯条。不清楚配哪一种时 opt=-1。
@@ -213,7 +214,46 @@ const mealBox = /餐盒|\b(?:meal\s*box(?:es)?|sets?\s+(?:meal|shrimp|chicken)|(
 const lunch = /午餐|午饭|\blunch\b/i;
 const lemonades = { Pink:/粉(?:色|红|紅|柠檬|檸檬)|\bpink\b/i, Blue:/蓝|藍|\bblue\b/i, Yellow:/黄|黃|\byellow\b/i };
 const undecidedColor = /(?:pink|blue|yellow)\s+(?:lemonade\s+)?or\s+(?:pink|blue|yellow)|[粉蓝黄]色?(?:柠檬水)?(?:或是?|或者|还是)[粉蓝黄]/i;
-const dietCola = /(?:零度|健怡|无糖)(?:百事|可口)?可乐|(?:可乐|百事)(?:零度|无糖)|\b(?:(?:diet|zero|sugar[ -]free)\s+(?:coke|cola|pepsi)|(?:coke|cola|pepsi)\s+zero)\b/i;
+// A short quote can hide "Diet" in "Diet Coke", or "百事" in "百事可乐".
+// Keep the underlying utterance as well as the model's selected words.
+const sodaType = /[汽气氣]水|[软軟][饮飲]|[饮飲]料|\b(?:sodas?|soft[ -]?drinks?|soda pop|pop)\b/i;
+const unavailableSoda = /零度|零糖|零卡|健怡|[无無低]糖|不加糖|不要糖|[苏蘇梳]打水|[气氣]泡水|[姜薑]汁?啤酒|樱桃|香草|\b(?:diet|zero|sugar[ -]?free|sugarless|no[ -]sugar|caffeine[ -]?free|cherry|vanilla|pepsi max|ginger beer|club[ -]soda|seltzer|(?:soda|carbonated|sparkling|tonic)[ -]water)s?\b/i;
+const drinkNames = {
+  'drink:0': /可[乐樂]|\b(?:cokes?|(?:coca[ -]?)?colas?)\b/i,
+  'drink:1': /雪碧|\bsprites?\b/i,
+  'drink:2': /激浪|\b(?:mountain|mtn?)[ -]?dews?\b/i,
+  'drink:3': /[矿礦]泉水|[纯純][净淨]水|瓶[装裝]水|(?:^|[\s\d一二三四五六七八九十两瓶杯罐听])水(?=$|\s|去冰|少冰|加冰|不要冰|谢谢)|\bwaters?\b/i,
+  'drink:4': /(?:[干乾][姜薑]|[姜薑]汁?味?[汽气氣]水)|\b(?:canada[ -]?dry|ginger[ -]?ale)s?\b/i,
+  'drink:5': /百事|\bpepsis?\b/i,
+  'drink:6': /冰[红紅]?茶|\biced?\s+(?:black\s+)?teas?\b/i,
+  'drink:7': /[柠檸]檬水|\blemonades?\b/i,
+  'drink:8': /[柠檸]檬水|\blemonades?\b/i,
+  'drink:9': /[柠檸]檬水|\blemonades?\b/i,
+  'drink:10': /水果(?:[宾賓]治|潘趣)|\bfruit\s+punch(?:es)?\b/i
+};
+function drinkPhrases(text) {
+  return text.normalize('NFKC').replace(/\b(mtn?)\.\s*dew/gi,'$1 Dew')
+    .split(/[,、。;.!?\n&]|\b(?:and|also|plus|then)\b|还有|再来|再加|另外|和|(?<![一二两三四五六七八九十\d])(?=[一二两三四五六七八九十\d]{1,3}[杯瓶罐听])/i);
+}
+function drinkIssue(id, quote, phrases) {
+  const name = drinkNames[id];
+  if (!name) return;
+  function named(part) {
+    return name.test(part.replace(/百事\s*可[乐樂]|\bpepsi[ -]*colas?\b/gi,'Pepsi'));
+  }
+  const requested = quote.replace(/^.*(?:换成|改成|换为|改为)\s*/,'');
+  const pieces = drinkPhrases(requested);
+  const relevant = phrases.filter(named);
+  const literal = pieces.length === 1 ? relevant.filter(p=>p.toLowerCase().includes(pieces[0].toLowerCase())) : [];
+  const context = literal.length ? literal : relevant;
+  const eligible = part => named(part) && !unavailableSoda.test(part) && !/还是|或|\bor\b/i.test(part);
+  if (pieces.some(eligible) && context.some(eligible) && literal.every(eligible)) return;
+  if (unavailableSoda.test(requested) || context.some(p=>unavailableSoda.test(p))) {
+    return '菜单没有这种汽水或口味，请核对饮料';
+  }
+  if (sodaType.test(requested)) return requested.trim().slice(0,160);
+  return '请核对饮料名称和口味';
+}
 const packs = {
   'Steamed Shrimp': '(?:蒸虾|steamedshrimps?)',
   'Steamed Dumplings': '(?:蒸饺|水饺|steameddumplings?)',
@@ -260,7 +300,6 @@ function unclearItem(id, dish, opt, qty, text) {
   }
   const color = /^(Pink|Blue|Yellow) Lemonade$/.exec(dish.en);
   if (color && (!lemonades[color[1]].test(text) || undecidedColor.test(text))) return '请确认柠檬水的颜色';
-  if ((dish.en === 'Coke' || dish.en === 'Pepsi (Bottle)') && dietCola.test(text)) return '菜单没有无糖可乐，请核对饮料';
   const pack = /^(Steamed Shrimp|(?:Steamed|Fried) Dumplings) \((\d+)\)$/.exec(dish.en);
   if (pack) {
     const count = Number(pack[2]);
@@ -296,6 +335,7 @@ function validate(result, dishes, lines, text) {
       unmatched.length > 20 || unmatched.some(s => typeof s !== 'string' || !s.trim() || s.length > 160)) invalid();
   const left = lines.map(l => l.n);
   const transcript = text.toLowerCase();
+  const beverages = drinkPhrases(text);
   const positions = new Map(), offsets = new Map(), replacements = new Set();
   const titles = menuTitles(dishes);
   function flag(reason) {
@@ -325,6 +365,10 @@ function validate(result, dishes, lines, text) {
       if (left[target] < 0) return flag('请核对要修改的份数');
     }
     const old = lines[target];
+    if (old && !id && replaceDish.test(quote) && (unavailableSoda.test(quote) ||
+        local.soda(quote.replace(/^.*(?:换成|改成|换为|改为)\s*/,'')))) {
+      return flag('请核对要换成的饮料');
+    }
     if (old && (unmatched.length || positions.size) && !normalized(quote).includes(normalized(old.zh)) &&
         !normalized(quote).includes(normalized(old.en))) return flag('请指定要修改的菜品');
     if (old && /(?:改成?|换成?|加|配|\b(?:change|with|instead of))[\s\p{P}]*$/iu.test(quote)) {
@@ -342,7 +386,8 @@ function validate(result, dishes, lines, text) {
     if (opt >= dish.o.length) return flag('请核对' + dish.zh + '的规格');
     const choice = old && !id && opt === -1 && !a.spoken ? -1 : spokenOption(dish, a.spoken, quote);
     if (id) {
-      const issue = unclearItem(id, dish, choice, qty, quote);
+      const issue = unclearItem(id, dish, choice, qty, quote) ||
+        (id.startsWith('drink:') && drinkIssue(id,quote,beverages));
       if (issue) return flag(issue);
     }
     if (old && id && (old.zh !== dish.zh || old.en !== dish.en) && !replaceDish.test(quote)) {
@@ -369,7 +414,7 @@ function validate(result, dishes, lines, text) {
       const phrase = normalized(quote);
       const matches = titles.filter(({title}) => phrase.includes(title));
       if (matches.length && !matches.some(match => match.id === id)) return flag('菜名与原话不一致，请核对');
-      if ((id === 'drink:0' && /百事|pepsi/i.test(quote)) || (dish.en === 'French Fries' && cheeseFries.test(quote))) {
+      if (dish.en === 'French Fries' && cheeseFries.test(quote)) {
         return flag('菜名与原话不一致，请核对');
       }
       if (mealBox.test(quote) || lunch.test(quote) || /套餐|\bcombo\b/i.test(quote)) {
@@ -418,6 +463,20 @@ function validate(result, dishes, lines, text) {
   if (kept.every(a => a.op === 'add' && positions.has(a))) {
     kept.sort((a,b) => positions.get(a) - positions.get(b));
   }
+  // A model may silently omit the unbranded drink alongside a clear dish.
+  if (sodaType.test(text) && !unmatched.some(s => local.soda(s))) {
+    const named = kept.filter(a => a.op === 'add' && /^drink:[01245]$/.test(a.id));
+    const total = named.reduce((n,a)=>n + a.qty,0);
+    let seenBrand = false;
+    for (const part of beverages) {
+      if (named.some(a=>drinkNames[a.id].test(part))) seenBrand = true;
+      const generic = local.soda(part);
+      if (!generic) continue;
+      // "Two sodas, one Coke and one Sprite" has already been allocated.
+      if (!seenBrand && total === generic.qty) continue;
+      flag(part.trim().slice(0,160));
+    }
+  }
   return { actions: kept, unmatched };
 }
 
@@ -464,7 +523,7 @@ export async function understand({ key, menu, lines = [], text, audio, transcrib
       'fried rice','lo mein','wonton soup','chicken wings','shrimp rolls','cheese fries','combo','lunch','ketchup']) {
       form.append('keywords[]',keyword);
     }
-    form.set('prompt', '中餐外卖，普通话、粤语、英语可混用。按顺序逐字保留每道菜、份数、大小、配菜、调料、否定、纠正和问句。换菜时断句，不在菜名、数量或规格中间断句。保留饮料品牌和颜色、件数及 Meal Box、Combo、Lunch 原词。店内有两个中英混说的词「七 five」和「分 five」，仅听到时这样拼写。区分 fries with cheese、cheese fries 和 cheese steak。调料常连说 salt, pepper, ketchup（盐、胡椒、番茄酱）。听清不要、少放、多放、另放。不翻译，不根据关键词补全或猜菜。只有背景噪声时留空。');
+    form.set('prompt', '中餐外卖，普通话、粤语、英语可混用。按顺序保留菜名、份数、大小、配菜、调料、否定、纠正和问句。换菜时断句，菜名与规格不断开。保留件数及 Meal Box、Combo、Lunch。汽水 soda 听到什么写什么，不补品牌。分清可乐 Coke、雪碧 Sprite、激浪 Mountain Dew、干姜汽水 Canada Dry、百事 Pepsi，保留颜色、无糖、Diet、Zero。店内叫法「七 five」和「分 five」仅听到时这样拼写。区分 fries with cheese、cheese fries 和 cheese steak。调料常连说 salt, pepper, ketchup（盐、胡椒、番茄酱）。听清不要、少放、多放、另放。不翻译或猜菜。只有背景噪声时留空。');
     const transcript = await request(key, 'audio/transcriptions', form, limits.transcribeMs);
     text = transcript?.text;
   }
@@ -515,9 +574,10 @@ async function parseOrder(key, menu, lines, rawText, focus) {
   const transcript = text === rawText ? {text} : {text, rawText};
   function unclear(reason) { return {...transcript,actions:[],unmatched:[reason]}; }
   if (fragment.test(normalized(text))) return unclear('菜名或修改要求不完整，请核对原话');
+  const utterance = text.trim().replace(/[。.!！]+$/, '');
+  if (local.soda(utterance)) return unclear(utterance.slice(0,160));
   // Check a stand-alone package request before a transcription model can
   // shorten the supporting quote and drop a size or piece count.
-  const utterance = text.trim().replace(/[。.!！]+$/, '');
   if (sizedDumplings.test(utterance) && !/[，,；;。!！\n]/.test(utterance)) {
     return unclear('请核对菜名和件数，饺子按8个或10个计');
   }

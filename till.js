@@ -89,6 +89,14 @@ window.WcwTill = function (translate) {
   $('taxOn').checked = tax.on;
   $('taxRate').value = tax.rate;
 
+  var drinks = M.filter(function (c) { return c.id === 'drink'; })[0];
+  var soda = window.WcwSoda, sodaIndices = [];
+  if (drinks && soda && Array.isArray(soda.ids) && typeof soda.isGeneric === 'function') {
+    drinks.items.forEach(function (item, i) {
+      if (item.o.length === 1 && soda.ids.indexOf('drink:' + i) >= 0) sodaIndices.push(i);
+    });
+  }
+
   function priceRange(it) {
     var a = Infinity,
       b = -Infinity;
@@ -134,18 +142,26 @@ window.WcwTill = function (translate) {
     var h = '';
     if (q) {
       var t = q.toLowerCase();
-      var drink = window.WcwLocal && window.WcwLocal.drinkId(t);
-      M.forEach(function (c) {
-        c.items.forEach(function (it, i) {
-          if (drink && c.id === 'drink' ? drink === 'drink:' + i :
-              (it.zh + ' ' + it.en).toLowerCase().indexOf(t) >= 0) h += dishBtn(c, i);
+      if (sodaIndices.length && soda.isGeneric(t)) {
+        h = sodaIndices.map(function (i) { return dishBtn(drinks, i); }).join('');
+      } else {
+        var drink = window.WcwLocal && window.WcwLocal.drinkId(t);
+        M.forEach(function (c) {
+          c.items.forEach(function (it, i) {
+            if (drink && c.id === 'drink' ? drink === 'drink:' + i :
+                (it.zh + ' ' + it.en).toLowerCase().indexOf(t) >= 0) h += dishBtn(c, i);
+          });
         });
-      });
+      }
       $('dishes').innerHTML =
         '<h2>搜索：' + esc(q) + '</h2><div class="grid">' + (h || '<p class="empty">没找到</p>') + '</div>';
       return;
     }
     var c = findCat(cat);
+    if (c === drinks && sodaIndices.length) {
+      h = '<button type="button" id="sodaQuick" class="soda-quick" aria-haspopup="dialog" aria-controls="optSheet">' +
+        '<b>汽水 Soda</b><span>选择品牌</span></button>';
+    }
     for (var i = 0; i < c.items.length; i++) h += dishBtn(c, i);
     $('dishes').innerHTML = '<h2>' + esc(c.en) + ' · ' + esc(c.zh) + '</h2><div class="grid">' + h + '</div>';
   }
@@ -173,7 +189,6 @@ window.WcwTill = function (translate) {
   function canTranslate(note) {
     return note && note.trim() && !(/[\u3400-\u9fff]/.test(note) && /\s\/\s.*[a-z]/i.test(note));
   }
-  var drinks = M.filter(function (c) { return c.id === 'drink'; })[0];
   function isDrink(line) {
     // Preview actions carry menu IDs. Saved and manual ticket lines carry dish names.
     if (line.id) return /^drink:/.test(line.id);
@@ -552,6 +567,18 @@ window.WcwTill = function (translate) {
       drawDishes();
       $('dishes').scrollTop = 0;
       window.scrollTo(0, 0);
+      return;
+    }
+    if (b.id === 'sodaQuick') {
+      $('optT').textContent = '汽水 Soda';
+      $('optE').textContent = '请选择品牌 · Choose a brand';
+      $('opts').innerHTML = sodaIndices.map(function (index) {
+        var item = drinks.items[index];
+        return '<button type="button" class="soda-choice" data-oc="drink" data-oi="' + index +
+          '" data-ok="0"><span>' + esc(item.zh) + ' <small>' + esc(item.en) + '</small></span><b>' +
+          money(item.o[0].p) + '</b></button>';
+      }).join('');
+      openSheet('optSheet');
       return;
     }
     if (b.className.indexOf('dish') >= 0) {

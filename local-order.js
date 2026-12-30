@@ -126,12 +126,12 @@
   // Whole names only. In particular, 百事可乐 is one drink, and lemonade
   // without a color cannot identify a menu item.
   var drinkNames = [
-    '可口可乐|可乐|Coke|Coca Cola|Cola',
+    '可口可乐|可乐|可口可樂|可樂|Coke|Coca Cola|Cola',
     '雪碧|Sprite',
     '激浪|激浪汽水|Mountain Dew|Mtn Dew|Mt Dew',
     '瓶装水|水|矿泉水|纯净水|Water|Bottled Water|Mineral Water',
-    '加拿大干姜汽水|加拿大干姜|干姜汽水|姜汁汽水|姜汽水|干姜水|Canada Dry|Ginger Ale|Canada Dry Ginger Ale',
-    '瓶装百事|瓶装百事可乐|百事可乐|百事|Pepsi|Pepsi Cola|Bottled Pepsi|Pepsi Bottle',
+    '加拿大干姜汽水|加拿大干姜|干姜汽水|姜汁汽水|姜汽水|干姜味汽水|姜味汽水|乾薑汽水|干姜水|Canada Dry|Ginger Ale|Canada Dry Ginger Ale',
+    '瓶装百事|瓶装百事可乐|百事可乐|百事可樂|百事|Pepsi|Pepsi Cola|Bottled Pepsi|Pepsi Bottle|Pepsi Cola Bottle',
     '冰红茶|冰茶|Iced Tea|Ice Tea|Iced Black Tea',
     '粉色柠檬水|粉红色柠檬水|粉红柠檬水|粉柠檬水|Pink Lemonade',
     '蓝色柠檬水|蓝柠檬水|Blue Lemonade',
@@ -140,14 +140,21 @@
   ];
   var drinks = Object.create(null), longestDrink = 0;
   drinkNames.forEach(function (group, i) {
-    group.split('|').forEach(function (name) {
+    function register(name) {
       var s = key(name);
       drinks[s] = 'drink:' + i;
-      if (/^[a-z]+$/.test(s)) {
+      if (/[a-z]$/.test(s)) {
         s += /ch$/.test(s) ? 'es' : 's';
         drinks[s] = 'drink:' + i;
       }
       longestDrink = Math.max(longestDrink, s.length);
+    }
+    group.split('|').forEach(function (name) {
+      register(name);
+      if ([0, 1, 2, 4, 5].indexOf(i) < 0 || /水$/.test(name)) return;
+      register(name + '汽水');
+      register(name + ' Soda');
+      register(name + ' Soft Drink');
     });
   });
   function drinkId(name) {
@@ -156,6 +163,19 @@
   var drinkPart = new RegExp(Object.keys(drinks).filter(function (s) { return s.length > 1; }).join('|'));
   function hasDrinkPart(name) {
     return typeof name === 'string' && drinkPart.test(key(name));
+  }
+  // A transcript pause can detach “Diet” or “no sugar” from a brand.
+  // Look past ice instructions, but stop at another dish or drink.
+  function sugarNearby(parts, i, step) {
+    var restricted = /^(?:(?:无糖|無糖|零糖|少糖|低糖|不加糖|不要糖|零度|健怡)的?|diet|0(?:sugar)?|(?:no|less|without)sugar|sugarfree)$/;
+    for (i += step; i >= 0 && i < parts.length; i += step) {
+      var s = key(parts[i].trim().replace(/(?:\s+please|谢谢|吧)$/i, ''));
+      if (!s) continue;
+      if (restricted.test(s) || restricted.test(quantity(s).rest)) return true;
+      var noteText = s.replace(/^with(?!out)/, '');
+      if (!notes.some(function (n) { return n[4] === 'drink' && !noteText.replace(n[2], ''); })) break;
+    }
+    return false;
   }
 
   function mealNames(it) {
@@ -285,6 +305,49 @@
     var digits = '零一二三四五六七八九', n = m[1].replace('两', '二').split('十');
     var qty = n.length > 1 ? (digits.indexOf(n[0]) || 1) * 10 + digits.indexOf(n[1]) : Number(n[0]) || digits.indexOf(n[0]);
     return {qty:qty, rest:s.slice(m[0].length), unit:m[2] || ''};
+  }
+
+  // An unspecified soda needs a brand choice. Keep it outside the dish
+  // catalog so older callers of parse() cannot turn it into a billable item.
+  function soda(text) {
+    if (typeof text !== 'string' || !/汽水|碳酸[饮飲]料|soda|soft[\s-]*drink/i.test(text)) return null;
+    var value = restarts(text.trim().toLowerCase())
+      .replace(/[\s。.!！]+$/, '')
+      .replace(/(?:[\s,，]*(?:谢谢|吧|\bplease|\bthanks?|\bthank you))+$/, '')
+        .replace(/^(?:(?:请|麻烦|再?帮我|再?给我|我要|还要|再来|再加|再要|来|要|加上?)\s*|(?:please|add|plus|give me|i['’]d like|i want|i['’]ll have)\s+)+/, '')
+      .replace(/^(?:an?|another)\s+/, 'one ')
+      .replace(/\bsoft-drink(s?)\b/g, 'soft drink$1');
+    value = numberWords(value).replace(/\b(\d+)\s+more\s+/, '$1 ');
+    if (/\d\s+\d|^0|[-−.。?？]/.test(value)) return null;
+    var s = value.replace(/\s+/g, '');
+    var name = /汽水[儿兒]?|碳酸[饮飲]料|sodapops?|sodas?|softdrinks?/.exec(s);
+    if (!name) return null;
+    var before = s.slice(0, name.index), after = s.slice(name.index + name[0].length);
+    // “汽水两瓶去冰” is still one addition. A second count, or a number
+    // without a measure after the name, cannot replace an earlier quantity.
+    if (!before && after) {
+      var tail = after.replace(/^[,，、]/, ''), post = quantity(tail);
+      if (post.qty && !/^0/.test(tail) && /^(?:杯|瓶|罐|听|个|份|cans?|bottles?|cups?)$/.test(post.unit)) {
+        before = tail.slice(0, tail.length - post.rest.length);
+        after = post.rest;
+      }
+    }
+    if (/^[杯瓶罐听个份]/.test(before)) before = '1' + before;
+    var q = quantity(before);
+    if (q.qty < 0 || q.qty > 99 || (!q.qty && q.rest !== before) || /^(?:只|碗|piece)/.test(q.unit)) return null;
+    var result = {qty:q.qty || 1, zh:'', en:''};
+    if (!after && !q.rest) return result;
+    if (after && q.rest) return null;
+    var ice = after ? after.replace(/^[,，、]?(?:with(?!out))?/, '') : q.rest.replace(/的$/, '');
+    for (var i = 0; i < notes.length; i++) {
+      var note = notes[i];
+      if (note[4] === 'drink' && ice && !ice.replace(note[2], '')) {
+        result.zh = note[0];
+        result.en = note[1];
+        return result;
+      }
+    }
+    return null;
   }
 
   // Keep alternative word boundaries until the whole phrase matches. For
@@ -456,6 +519,7 @@
           found.unshift(m);
         }
       } while (m);
+      if (/^[杯瓶罐听](?!装)/.test(s) && drinks[s.slice(1)]) s = '1' + s;
       var q = quantity(s.replace(/^(?:其中|另外|另)/, ''));
       if (map[s] || personal[s]) q = {rest:s, qty:0, unit:''}; // 四季、三样 are dish names.
       if (q.qty < 0 || q.qty > 99 || (!q.qty && q.rest !== s)) return unknown(raw);
@@ -525,7 +589,7 @@
     // A value meal can include several commas in its printed name.
     var spoken = restarts(fries(text))
       .replace(/(?:[\s.,，。!！]+(?:and\s+)?(?:that['’]?s (?:it|all)|thanks?|thank you|就这些|就这样))+[\s.,，。!！]*$/i, '');
-    var full = key(spoken);
+    var full = key(spoken), limited = /糖|零度|健怡|\b(?:diet|zero|sugar)\b/i.test(spoken);
     if (map[full] || map[quantity(full).rest]) clause(spoken);
     else if (unclearScope.test(full)) unknown(text);
     else spoken.replace(/(sweet|hot|rice|jack|chicken|shrimp)\s+and\s+(sour|spicy|gravy|jill|broccoli)/gi, '$1 & $2')
@@ -537,14 +601,18 @@
           })
         .replace(/薯条\s*(?=(?:[大小]份?)?(?:芝士)?薯条)/g, '薯条，')
         .replace(/(再来|再加|再要|还有|然后)/g, '，$1').replace(/(还有|然后)/g, '')
-        .split(/[，,、。；;！!？?\n]+|\band\b|和/gi).forEach(clause);
+        .split(/[，,、。；;！!？?\n]+|\band\b|和/gi).forEach(function (raw, i, parts) {
+          if (limited && hasDrinkPart(raw) && (sugarNearby(parts, i, -1) || sugarNearby(parts, i, 1))) {
+            unknown(raw.trim());
+          } else clause(raw);
+        });
     if (conflict || (updatingNote && (actions.length !== 1 || unmatched.length))) {
       return {text:text, actions:[], unmatched:[text]};
     }
     return {text:text, actions:actions, unmatched:unmatched};
   }
 
-  var api = {parse:parse, fries:fries, drinkId:drinkId, hasDrinkPart:hasDrinkPart};
+  var api = {parse:parse, fries:fries, drinkId:drinkId, hasDrinkPart:hasDrinkPart, soda:soda};
   if (typeof module === 'object' && module.exports) module.exports = api;
   else window.WcwLocal = api;
 })();

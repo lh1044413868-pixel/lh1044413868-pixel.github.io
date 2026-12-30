@@ -8,6 +8,7 @@
   var book, sync, proposal, retryId;
   var requests = [], history = [], learning = [], dismissed = [];
   var phone = false, lastCut = -Infinity, lastStop = -Infinity;
+  var splitSoda = {};
   var roles = {customer:'可能是客人', staff:'可能是店员', background:'疑似旁人', unknown:'未分清'};
   var pin = $('staffPin');
   var text = $('voiceText');
@@ -324,7 +325,8 @@
     $('voiceBtnLabel').textContent = '语音点单';
     text.value = '';
     $('swapSauce').onclick = null;
-    ['review','repeatList','unknownList','queueErrors','segmentList','heardInfo','baseTicket','wordHint','voiceStatus','undoDismiss'].forEach(function (id) {
+    splitSoda = {};
+    ['review','sodaList','repeatList','unknownList','queueErrors','segmentList','heardInfo','baseTicket','wordHint','voiceStatus','undoDismiss'].forEach(function (id) {
       $(id).textContent = '';
     });
     if (focus) $('voiceBtn').focus({preventScroll:true});
@@ -380,6 +382,7 @@
       // Only the trusted local named-quantity grammar may set an absolute
       // quantity. Model output is always scoped to validated plan actions.
       delete data.recount;
+      delete data.soda;
       if (ctx.blocked && data.actions.some(function (a) {
         return a.op !== 'add' && !dialogue.namesTarget(input, ctx.lines[a.target]);
       })) {
@@ -532,7 +535,7 @@
     original = till.lines();
     dismissed = [];
     history = [];
-    proposal = {actions:[], unknown:[], repeats:[], blocked:false, focusKey:null};
+    proposal = {actions:[], unknown:[], sodas:[], repeats:[], blocked:false, focusKey:null};
     phone = false;
     $('phoneMode').setAttribute('aria-pressed', 'false');
     $('phoneMode').textContent = '电话免提';
@@ -549,7 +552,7 @@
     }
     conversation = window.WcwQueue.create({
       menu:till.menu, original:original, transcribe:transcribe, parse:parseSegment, onChange:refresh,
-      split:window.WcwDialogue.split, repeat:window.WcwRepeat.check
+      split:window.WcwDialogue.split, repeat:window.WcwRepeat.check, soda:window.WcwSoda
     });
     till.stageWith(function (a) {
       if (!conversation) return;
@@ -744,11 +747,11 @@
     var wasLocked = proposal && proposal.locked;
     history = state.history;
     proposal = {actions:state.actions, unknown:state.unknown.slice(), focusKey:state.focusKey,
-      repeats:state.repeats.slice(), blocked:state.blocked, locked:!!mode || state.busy};
+      sodas:state.sodas, repeats:state.repeats.slice(), blocked:state.blocked, locked:!!mode || state.busy};
     controls();
     showHistory(state);
     mountReview();
-    if (state.errors.length || (wasLocked && !proposal.locked && (proposal.unknown.length || proposal.repeats.length || $('review').querySelector('.rv-missing')))) {
+    if (state.errors.length || (wasLocked && !proposal.locked && (proposal.sodas.length || proposal.unknown.length || proposal.repeats.length || $('review').querySelector('.rv-missing')))) {
       scroll.scrollTop = 0;
     } else if (mode && atEnd && $('voiceInput').hidden) scroll.scrollTop = scroll.scrollHeight;
     else scroll.scrollTop = top;
@@ -759,11 +762,11 @@
     if (pos.top < bounds.top || pos.bottom > bounds.bottom) scroll.scrollTop += pos.top - bounds.top - 8;
   }
   $('findSize').onclick = function () {
-    var missing = $('review').querySelector('.rv-missing');
+    var missing = $('sodaList').querySelector('.soda-question') || $('review').querySelector('.rv-missing');
     if (!missing) return;
-    var choice = missing.querySelector('button');
+    var choice = missing.querySelector('[data-soda-id]') || missing.querySelector('button');
     if (choice) choice.focus({preventScroll:true});
-    showRow(missing.closest('.rv-item'));
+    showRow(missing.closest('.rv-item') || missing);
   };
   $('undoDismiss').onclick = function () {
     if (!conversation || proposal.locked || !dismissed.length) return;
@@ -812,9 +815,48 @@
     });
     return choices;
   }
+  function showSodas() {
+    var list = $('sodaList'), soda = window.WcwSoda;
+    var disabled = conversation.state().busy || (mode && mode !== 'recording');
+    list.textContent = '';
+    proposal.sodas.forEach(function (s) {
+      var card = entry(list, 'div', '', 'soda-question');
+      var head = entry(card, 'div', '', 'soda-head'), one = s.qty > 1 && !!splitSoda[s.key];
+      entry(head, 'strong', '汽水 × ' + s.qty + (s.zh ? ' · ' + s.zh : '') + ' · 选品牌');
+      function select(id) {
+        if (!conversation || conversation.state().busy || proposal.sodas.indexOf(s) < 0) return;
+        checkpoint();
+        conversation.chooseSoda(s.key, id, one);
+      }
+      var cancel = button(head, '取消', function () { select(''); });
+      cancel.setAttribute('aria-label', '取消这项待选汽水');
+      cancel.disabled = !!disabled;
+      if (s.echo) entry(card, 'div', '疑似复述，暂计一次', 'soda-warning');
+      var grid = entry(card, 'div', '', 'soda-grid');
+      soda.ids.forEach(function (id) {
+        var dish = soda.item(till.menu, id);
+        if (!dish) return;
+        var b = button(grid, '', function () { select(id); });
+        b.disabled = !!disabled;
+        b.setAttribute('data-soda-id', id);
+        entry(b, 'b', dish.zh.replace(/^加拿大干姜汽水$/, '干姜汽水'));
+        entry(b, 'span', dish.en.replace(' (Bottle)', '') + ' · $' + dish.o[0].p.toFixed(2));
+      });
+      if (s.qty > 1) {
+        var split = button(grid, one ? '改为一起选' : '分开选品牌', function () {
+          splitSoda[s.key] = !one;
+          showSodas();
+        });
+        split.className = 'soda-parts';
+        split.setAttribute('aria-pressed', String(one));
+        entry(split, 'span', one ? '当前每次选 1 瓶' : '当前一次选 ' + s.qty + ' 瓶');
+      }
+    });
+  }
   function mountReview(scrollKey) {
     var waiting = proposal.locked, issueList = $('unknownList');
     var unknown = proposal.unknown;
+    showSodas();
     issueList.textContent = '';
     function unresolved(parent, part) {
       var row = entry(parent, 'div', '', 'unknown-line');
@@ -848,16 +890,17 @@
       var count = state.actions.length, sizes = $('review').querySelectorAll('.rv-missing').length;
       var now = conversation.state(), errors = now.errors.length;
       var choices = repeatReview(waiting);
-      pending = waiting || choices ? null : state.result;
+      var brands = proposal.sodas.length;
+      pending = waiting || choices || brands ? null : state.result;
       $('applyBtn').textContent = unknown.length && count ? '仅确认这 ' + count + ' 项' : '确认整单';
       $('applyBtn').disabled = !pending;
-      $('reviewCount').textContent = count + ' 项';
-      hide($('reviewCount'), !count);
-      hide($('findSize'), !sizes);
-      $('findSize').textContent = sizes + ' 项待选规格 ↑';
+      $('reviewCount').textContent = (count + brands) + ' 项';
+      hide($('reviewCount'), !count && !brands);
+      hide($('findSize'), !sizes && !brands);
+      $('findSize').textContent = brands ? '待选汽水品牌 ↑' : sizes + ' 项待选规格 ↑';
       hide($('unmatchedCount'), !unknown.length);
       $('unmatchedCount').textContent = unknown.length + ' 段未计入';
-      hide($('reviewInfo'), !!sizes);
+      hide($('reviewInfo'), !!(sizes || brands));
       $('reviewInfo').className = errors || choices || (state.error && count) ? 'warn' : '';
       $('reviewInfo').textContent = errors ? '请重试失败段' : choices ? choices + ' 项需核对复述' :
         state.result ? '小计 $' + state.result.subtotal.toFixed(2) : count ? state.error :
@@ -893,7 +936,7 @@
   }
   $('applyBtn').onclick = function () {
     if (!conversation || !session || voice.hidden || $('voiceMain').hidden || !pending ||
-        mode || conversation.state().busy || !$('exitWarning').hidden) return;
+        mode || conversation.state().busy || conversation.state().sodas.length || !$('exitWarning').hidden) return;
     if (text.value.trim()) {
       notice('输入框里还有文字，请先识别或清空。', true);
       showInput(true);

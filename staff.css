@@ -254,3 +254,19 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .background-words{margin-bottom:7px;color:#5a5140;font-size:15px;border-radius:8px;background:#f5f4ed}
 .background-words summary{cursor:pointer;padding:12px 9px;min-height:44px}
 @media (max-height:580px){#phoneBar{padding:0 9px 3px}#phoneMode{min-height:38px}#phoneBar #voiceHint{font-size:13px}}
+#sodaQuick{display:flex;flex-direction:column;justify-content:center;min-width:0;min-height:84px;padding:10px 12px;background:var(--soft);border:1px solid #95b39b;border-radius:10px;text-align:left;color:var(--g)}
+#sodaQuick b{font-size:18px}
+#sodaQuick span{display:flex;justify-content:space-between;width:100%;margin-top:6px;font-size:15px}
+#sodaQuick span:after{content:"›";font-size:20px;line-height:1}
+.opts .soda-choice{padding:8px 11px;line-height:1.25}
+.soda-choice small{display:block;color:var(--mute);font-size:14px;font-weight:400;margin-top:3px}
+.soda-question{margin:0 0 9px;border-radius:11px;border:1px solid #ebc7bf;background:#fff5f2;color:var(--r);padding:0 9px 9px}
+.soda-head{display:flex;align-items:center;justify-content:space-between;font-size:16px}
+.soda-head button{min-height:44px;padding:0 5px 0 9px;color:var(--mute);font-size:15px;white-space:nowrap}
+.soda-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-gap:6px}
+.soda-grid button{min-height:58px;padding:6px 3px;background:white;border:1px solid #dfcec5;border-radius:8px;font-weight:600;font-size:16px;color:#1a4830;line-height:1.18}
+.soda-grid button span{display:block;font-weight:400;font-size:13px;color:#485c4e;margin-top:4px}
+.soda-grid button.soda-parts{background:transparent;border-style:dashed;font-size:15px}
+.soda-grid button[aria-pressed=true],.soda-grid button:active,.opts .soda-choice:active{background:var(--soft);border-color:var(--g)}
+.soda-question button:disabled{opacity:.6}
+.soda-warning{font-size:14px;margin:0 0 7px}

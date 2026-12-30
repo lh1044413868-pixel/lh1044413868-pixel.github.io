@@ -3,10 +3,107 @@
 (function () {
   'use strict';
 
+  var local = typeof module === 'object' && module.exports ? require('./local-order.js') : window.WcwLocal;
   var number = /^(\d+|[一二两三四五六七八九十]+|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b)\s*(?:[份个只碗杯瓶罐听]|(?:orders?|pieces?|cups?|bottles?|cans?)\b(?:\s+of\b)?)?/i;
   var suffix = /^(?:(?:with\s+)?(?:combo|lunch)|meal\s+box|plain|large|small|pint|quart|套餐|午餐|(?:特惠)?餐盒|单点|[大小](?:份|碗)|配.+|with\s+.+|(?:加上?|add|plus|w\.?)\s*(?:cheese|芝士|起司|奶酪))$/i;
   var partial = /^(?:其中|另外?[一两二三四五六七八九十\d]|剩下|分别|一半|各[加放要]|\b(?:the\s+other|one\s+of|the\s+rest|half|each\s+with)\b)/i;
   var instruction = /^(?:不要|不放|不加|少放|多放|去冰|免|加(?!拿大)|另放|配|分开|改成|换成|[大小]的|\b(?:with|without|no|extra|less|light|mild|add|on the side)\b)/i;
+
+  var sodaWord = /汽水|碳酸[饮飲]料|\b(?:sodas?|soda\s*pops?|soft[\s-]*drinks?)\b/i;
+  var qualifier = /^(?:diet|zero(?:[\s-]*sugar)?|sugar[\s-]*free|sugarless|(?:no|without)\s+sugar|caffeine[\s-]*free|零度|零卡|健怡|[无無零低]糖(?:的)?|不加糖|不要糖)$/i;
+  function soda(value) {
+    if (local && local.soda) return local.soda(value);
+    return /^(?:汽水|碳酸[饮飲]料|sodas?|soft[\s-]*drinks?)$/i.test(value.trim().replace(number, '').trim());
+  }
+
+  function protectFlavors(parts) {
+    // Do not present the register with a billable "Coke" on its own when
+    // the recognizer has inserted a pause between "Diet" and "Coke".
+    function drink(p) {
+      return p && (sodaWord.test(p.value) || !local || local.hasDrinkPart(p.value));
+    }
+    var out = [];
+    parts.forEach(function (p, i) {
+      var prev = out[out.length - 1], next = parts[i + 1];
+      var short = p.value.replace(/^(?:(?:please|add|i['’]d like|an?)\s+|再来|再加|我要|来|加)+/i, '')
+        .replace(number, '').replace(/(?:\s+please|谢谢)$/i, '').trim();
+      if (qualifier.test(short)) {
+        if (drink(next) && (!drink(prev) || soda(prev.value) || p.hard && !next.hard)) {
+          next.value = p.value + ' ' + next.value;
+          next.start = p.start;
+          next.hard = p.hard;
+          return;
+        }
+        if (drink(prev)) {
+          prev.value += ' ' + p.value;
+          prev.end = p.end;
+          return;
+        }
+      }
+      out.push(p);
+    });
+    return out;
+  }
+
+  function allocation(value) {
+    if (/^(?:再[来加要]|还有|另加|另外再|\b(?:add|another|plus|also)\b)/i.test(value)) return false;
+    // Reuse the register's bilingual beverage names. If its catalog is not
+    // available, keep the possible allocation together for the caller.
+    return !local || local.hasDrinkPart(value) || /^[一两二三四五六七八九十\d]+[瓶罐杯听]|\b(?:cans?|bottles?)\b/i.test(value);
+  }
+
+  function sodaParts(text, parts) {
+    if (!sodaWord.test(text)) return parts;
+    var out = [], total;
+    parts.forEach(function (p) {
+      if (total && !p.hard && (allocation(p.value) || /冰|\bice\b/i.test(p.value) && note(p.value))) {
+        // Keep the total and all named portions in one request, including
+        // the original commas. Pricing them separately would count both.
+        total.value += text.slice(total.end, p.start) + p.value;
+        total.end = p.end;
+        return;
+      }
+      total = null;
+      if (/[?？]|不要(?!冰)|取消|删除|换成|改成|\b(?:cancel|remove|instead|not|don't)\b/i.test(p.value)) {
+        out.push(p);
+        return;
+      }
+      // Speech often has no punctuation between a dish and a counted drink.
+      // Keep the brand inside a name such as "加拿大干姜汽水".
+      var appended = /[一二两三四五六七八九十\d]+\s*[瓶杯罐听]\s*(?:汽水|碳酸[饮飲]料)|\b(?:with|plus)\s+/i.exec(p.value);
+      if (appended && appended.index > 0 && !soda(p.value)) {
+        var dish = p.value.slice(0, appended.index).trim().replace(/加上?$/, '').trim();
+        var drink = p.value.slice(appended.index).replace(/^(?:with|plus)\s+/i, '');
+        if (dish && !/(?:和|还有|再|再来|再要|无糖|零度|不|别|\band)$/i.test(dish) &&
+            !sodaWord.test(dish) && number.test(drink) && soda(drink)) {
+          out.push({value:dish, hard:p.hard});
+          total = {value:drink, hard:false, end:p.end};
+          out.push(total);
+          return;
+        }
+      }
+      // Only break a conjunction adjacent to a complete soda request.
+      // Keep internal conjunctions in dish names and brand lists intact.
+      var words = p.value.split(/(\band\b|和|再来|再加|再要|还有)/i);
+      for (var i = 0; i < words.length; i += 2) {
+        if (!soda(words[i])) continue;
+        var left = i ? words.slice(0, i - 1).join('').trim() : '';
+        var start = i && /^再/.test(words[i - 1]) ? i - 1 : i;
+        var right = words.slice(i + 2).join('').trim();
+        if (left) out.push({value:left, hard:p.hard});
+        if (right && number.test(right) && !allocation(right)) {
+          out.push({value:words.slice(start, i + 1).join('').trim(), hard:!left && p.hard});
+          out.push({value:right, hard:false});
+        } else {
+          total = {value:words.slice(start).join('').trim(), hard:!left && p.hard, end:p.end};
+          out.push(total);
+        }
+        return;
+      }
+      out.push(p);
+    });
+    return out;
+  }
 
   function note(value) {
     // Only whole kitchen instructions. "Pepper steak" and "ice cream" are dishes.
@@ -30,7 +127,10 @@
     var sentence = 0, first = 0;
     function push(end) {
       var value = text.slice(start, end).trim();
-      if (value) parts.push({value:value, hard:hard});
+      if (value) {
+        var offset = start + text.slice(start, end).indexOf(value);
+        parts.push({value:value, hard:hard, start:offset, end:offset + value.length});
+      }
       return !!value;
     }
     while ((match = mark.exec(text))) {
@@ -59,7 +159,7 @@
     text = text.trim();
     // These commas and decimal points carry meaning.
     if (/\bvalue\s*#?\s*\d+\s*[:：]|\d\.\d|\d[,，]\d{3}|(?:^|\s)\.\d/i.test(text)) return [text];
-    var parts = tokens(text), result = [], lastWasNote = false;
+    var parts = sodaParts(text, protectFlavors(tokens(text))), result = [], lastWasNote = false;
     if (parts.some(function (p, i) {
       // A stand-alone answer to a size question must not pull a whole
       // paragraph into the same scope as a split portion.

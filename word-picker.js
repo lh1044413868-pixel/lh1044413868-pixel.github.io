@@ -54,15 +54,19 @@
     };
 
     function render() {
-      var q = key(search.value);
-      var drink = window.WcwLocal && window.WcwLocal.drinkId(search.value);
+      var q = key(search.value), soda = window.WcwSoda;
+      var sodaIds = soda && Array.isArray(soda.ids) && typeof soda.isGeneric === 'function' &&
+        soda.isGeneric(search.value) ? soda.ids : null;
+      var drink = !sodaIds && window.WcwLocal && window.WcwLocal.drinkId(search.value);
       list.textContent = '';
       tabs.forEach(function (tab) {
         tab.button.setAttribute('aria-pressed', String(tab.id === category));
       });
       choices.forEach(function (entry) {
         if (category && category !== entry.cat.id) return;
-        if (drink && entry.cat.id === 'drink' ? entry.id !== drink : q && entry.key.indexOf(q) < 0) return;
+        if (sodaIds) {
+          if (sodaIds.indexOf(entry.id) < 0) return;
+        } else if (drink && entry.cat.id === 'drink' ? entry.id !== drink : q && entry.key.indexOf(q) < 0) return;
         var b = node(list, 'button', 'item');
         b.setAttribute('data-wp-id', entry.id);
         var names = node(b, 'span', 'names');

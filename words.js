@@ -10,10 +10,24 @@
   var spokenNumber = new RegExp('\\b(?:' + english.join('|') +
     '|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)\\b', 'i');
   var genericDrink = /^(?:饮料|汽水|柠檬水|drinks?|softdrinks?|sodas?|lemonades?)$/;
+  // Keep the register's vocabulary guard independent of the spoken soda
+  // parser. A tablet may load these scripts from different cache revisions.
+  var sodaZh = /^(?:[汽气氣]水(?:[儿兒]|[饮飲][料品])?|碳酸(?:[饮飲][料品]|[汽气氣]水|水)|[软軟][饮飲][料品]?|[苏蘇梳]打(?:[汽气氣]?水)?|[汽气氣]泡水)$/;
+  var sodaEn = /^(?:(?:club|fountain)?sodas?(?:pops?|waters?)?|pops?|(?:soft|carbonated|fountain|fizzy|sparkling)(?:drinks?|beverages?))$/;
+  var sodaOrder = /再[来來加要]|再?[给給帮幫]我|麻[烦煩]|[我还還]要|加上?|[请請来來]|[一二两兩三四五六七八九十]{0,3}[个個]|another|more|giveme|iwant|illhave|idlike|please|add|plus/g;
+  var sodaExtrasZh = /(?:[大小中][号號]?|普通|冰[镇鎮]|常[温溫]|[冷凉涼热熱]|(?:不要|[去免少多有无無半]放?)?冰[块塊]?|[无無少低零]糖|零[度卡]|健怡|(?:[橙橘]子?|香草|[樱櫻]桃)味?)的?/g;
+  var sodaExtrasEn = /small|medium|large|regular|normal|diet|sugarfree|sugarless|nosugar|zero(?:sugar)?|orange|vanilla|cherry|cold|chilled|(?:with)?(?:out|no|less|light|extra|easy|little)?iced?/g;
   var countPrefix = new RegExp('^(\\d+|' + chineseCount + '|(?:' + englishCount + ')\\b)\\s*' +
     '(?:[份个碗杯听]|[瓶罐](?!装)|(?:bottles?|cans?|cups?)(?:\\s+of)?\\b|orders?\\s+of\\b|(?=[大小]|[瓶罐]装))\\s*' +
     '|^(\\d+|' + englishCount + ')\\s+', 'i');
   function key(value) { return value.toLowerCase().replace(/[\s'-]/g, ''); }
+  function genericSoda(value) {
+    if (!value) return false;
+    // Only a whole category after removing request and ice modifiers.
+    // "Popcorn Chicken" and an explicit brand must keep their own meaning.
+    var name = key(value).replace(sodaOrder, '').replace(sodaExtrasZh, '').replace(sodaExtrasEn, '');
+    return (sodaZh.test(name) || sodaEn.test(name)) && !parser.drinkId(value);
+  }
   function quantity(s) {
     if (/^an?$/i.test(s)) return 1;
     var i = english.indexOf(s.toLowerCase());
@@ -42,7 +56,7 @@
   // Filter new learning separately from safe(), which also validates existing
   // shared rows, offline changes and deletion requests from older registers.
   function candidate(value) {
-    if (!safe(value)) return false;
+    if (!safe(value) || genericSoda(value)) return false;
     var s = key(value);
     // A phone read-back can fit the length limit even with the dish attached.
     if (/[吗嗎吧呢]$|[你您]好|哈[喽啰囉]|稍[等候]|等一?下|等[会會]|[谢謝]{2}|再[见見]|抱歉|不好意思|[劳勞][驾駕]|^[问問]|[请請][问問說说]/.test(s)) return false;
@@ -77,7 +91,15 @@
     value = value.replace(/\s+/g, ' ').replace(/(?:谢谢|\s+please)$/i,'').trim();
     // 水 can anchor a list, and “two lemonades” can still be corrected for
     // this order. Neither can be saved as a new name.
-    if (!parser.drinkId(value) && !genericDrink.test(key(value)) && !candidate(value)) return null;
+    if (!parser.drinkId(value) && !genericDrink.test(key(value)) && !candidate(value)) {
+      // A following measure (汽水两个) is not a name. Use the parser's
+      // count when available, otherwise leave that phrase unassigned.
+      if (!genericSoda(value) || /[个個]/.test(value)) {
+        var request = parser.soda && parser.soda(text);
+        if (!request) return null;
+        return {alias:'汽水', qty:request.qty, size:''};
+      }
+    }
     return {alias:value, qty:n, size:size};
   }
 
@@ -170,7 +192,9 @@
       return {op:'add', target:-1, id:id, opt:opt, qty:part.qty, zh:'', en:''};
     }
     function resolve(text, lines) {
-      var rows = list().filter(function (r) { return r.ready; });
+      // Older stores may already have a mapping like “soda pop” → Coke.
+      // Leave it visible, syncable and removable, but never assume its brand.
+      var rows = list().filter(function (r) { return r.ready && !genericSoda(r.alias); });
       var builtIn = local.fries(text);
       if (!rows.length && builtIn === text) return null;
       var dictionary = {rows:rows, item:function (id) { return items[id]; }, matched:false};
