@@ -45,7 +45,7 @@
       // Carry it through a checkpoint, but never across a different speaker,
       // a manual tap, or a gap in the recordings.
       var prev = view.nameStart;
-      if (prev && !job.manual && !job.part.uncertain &&
+      if (prev && !job.manual && !job.part.uncertain && !job.part.newDish &&
           ((!job.part.multi && !prev.multi) || (prev.number === job.number && prev.turn === job.part.turn)) &&
           prev.role === (job.part.role || '') && omitted[prev.key] !== prev.text) {
         ctx.nameStart = prev;
@@ -270,7 +270,7 @@
       job.text = job.record.text = text;
       if (turns) job.record.turns = turns;
       if (!options.split) return;
-      var parts = options.split(text, turns);
+      var parts = options.split(text, turns, menu);
       if (!parts || !parts.length) return;
       // Never flatten speaker labels or unresolved speech into a single
       // unguarded order. Retain any overflow as explicit text for review.

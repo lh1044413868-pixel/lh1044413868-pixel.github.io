@@ -3,6 +3,7 @@
 (function () {
   'use strict';
   var local = typeof module === 'object' && module.exports ? require('./local-order.js') : window.WcwLocal;
+  var catalog = typeof module === 'object' && module.exports ? require('./voice-catalog.js') : window.WcwCatalog;
   var skewer = /\b(?:terri?yaki|teri ?yaki|teryaki|tayaki|taiyaki|teyaki)\b|照[烧燒]/i;
   var pieces = /(?:\b(?:pieces?|bottles?|cups?|cans?)\b|[瓶罐听只杯颗])/i;
   var modifiers = /^(?:salt|pepper|ketchup|ice|cheese|sauce|fried|plain|with|without|combo|lunch|large|small|hot|extra|side|spicy|sour|fresh|sweet|soda|辣酱|番茄|胡椒|芝士|套餐|午餐|单点|拼盘|加料|不要|配菜|去冰)$/i;
@@ -15,6 +16,7 @@
   }
 
   function create(menu, book) {
+    var index = catalog && catalog.create(menu);
     var rows = [], skewers = {};
     menu.forEach(function (cat) {
       cat.items.forEach(function (item, i) {
@@ -61,6 +63,7 @@
     }
 
     function choice(part,id) {
+      if (part.actions && part.actions[id]) return Object.assign({},part.actions[id]);
       var dish = book.item(id), a = book.action(part,id);
       if (part.size && (dish.o.length === 1 || a.opt < 0)) return null;
       var pack = /\s+\((\d{1,2})\)$/.exec(dish.en);
@@ -71,7 +74,7 @@
       return a;
     }
 
-    function parse(text, previous) {
+    function shortName(text, previous) {
       // Only one simple dish phrase. Do not take a substring out of a
       // request to remove an item, choose a side, or split portions.
       if (!text || text.length > 80 || pieces.test(text) ||
@@ -161,7 +164,23 @@
       return {text:text, actions:[], unmatched:[phrase], nameMatch:true, joinedKey:joined ? previous.key : '',
         nameChoices:choices};
     }
-    return {parse:parse,choice:choice};
+    function parse(text, previous) {
+      var old = shortName(text,previous);
+      if (!index || old && (old.joinedKey || old.actions.length || old.nameChoices &&
+          /^(?:teriyaki|baby|jumbo)/.test(old.nameChoices.name))) return old;
+      var hit = index.lookup(text);
+      if (!hit || old && !hit.exact && old.nameChoices && old.nameChoices.ids.length >= hit.choices.ids.length) return old;
+      var c = hit.choices;
+      if (hit.strong) {
+        return {text:text, actions:[choice(c,c.ids[0])], unmatched:[], nameMatch:true};
+      }
+      return {text:text,actions:[],unmatched:[text],nameMatch:true,nameChoices:c};
+    }
+    function suggest(text) {
+      var hit = index && index.lookup(text,false,true);
+      if (hit) return {text:text,actions:[],unmatched:[text],nameMatch:true,nameChoices:hit.choices};
+    }
+    return {parse:parse,choice:choice,suggest:suggest,duplicates:index && index.duplicates || {}};
   }
   var api = {create:create};
   if (typeof module === 'object' && module.exports) module.exports = api;

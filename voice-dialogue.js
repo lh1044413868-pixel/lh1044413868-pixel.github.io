@@ -46,8 +46,10 @@
     else { a.zh = note[0]; a.en = note.slice(1).join(' / '); }
     return {text:input,actions:[a],unmatched:[]};
   }
-  function split(text, turns) {
+  function split(text, turns, menu) {
     var segments = [], multi = turns && turns.length > 1;
+    var catalog = common ? require('./voice-catalog.js') : window.WcwCatalog;
+    var index = menu && catalog && catalog.create(menu);
     (turns && turns.length ? turns : [{text:text,role:''}]).forEach(function (turn, turnIndex) {
       var raw = turn.text.trim(), role = turn.role;
       if (!raw) return;
@@ -63,13 +65,26 @@
       // A long take can include one unclear phrase between complete dishes.
       // Keep the marker with its own clause, never drop the entire recording.
       var unclear = /\[听不清\]/;
-      var pieces = !unclear.test(raw) && (correction.test(clean) || namedTotal.test(clean)) ? [clean] : clauses.split(raw);
-      pieces.forEach(function (s) {
+      var fixed = index && index.repair(raw);
+      // The possessive in "Tso's." is a sentence end, not an initial.
+      var transcript = raw.replace(/(['’]s|b-b-q)\.(?=\s+[a-z])/gi,'$1。');
+      var pieces = fixed ? [fixed] : !unclear.test(raw) && (correction.test(clean) || namedTotal.test(clean)) ? [clean] : clauses.split(transcript);
+      if (index && pieces.length > 1) pieces = index.join(pieces);
+      pieces.forEach(function (s,i) {
         if (unclear.test(s)) {
           segments.push({text:s, role:role, uncertain:true});
           return;
         }
-        segments.push({text:s, role:role, chatter:chatter.test(s), multi:!!multi, turn:turnIndex});
+        var tail = s.replace(/^and\s+/i,'');
+        var separate = !!(index && i && tail !== s && (index.lookup(tail,true) ||
+          /^(?:baby|jumbo) shrimps?$/i.test(tail)));
+        if (separate) s = tail;
+        var order = index && !suggestion(s) && index.list(s);
+        (order || [s]).forEach(function (phrase,n) {
+          var part = {text:phrase, role:role, chatter:chatter.test(phrase), multi:!!multi, turn:turnIndex};
+          if (separate || n) part.newDish = true;
+          segments.push(part);
+        });
       });
     });
     return segments;

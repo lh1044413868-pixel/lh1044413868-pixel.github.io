@@ -383,17 +383,41 @@
     var clean = window.WcwSpoken.normalize(input);
     var ref = window.WcwFocus.parse(till.menu, ctx.lines, ctx.focus, clean, ctx.blocked);
     var platter = !ref && window.WcwPlatter && window.WcwPlatter.parse(till.menu, ctx, clean);
-    if (platter) { done(null, platter); return; }
     var learned = !ref && book.resolve(clean, ctx.lines);
+    // Without an earlier dish, an isolated ingredient can only be a
+    // suggestion. With a target, the existing modifier rules take priority.
+    if (!learned && names && names.suggest && !ctx.lines.length && !(ctx.sodas && ctx.sodas.length) &&
+        /^(?:cheese|芝士|ice|four|鸡肉?|虾仁?|牛肉?|chicken wings? (?:with|w\.) garlic|side of (?:french |cheese )?fries)$/i.test(clean)) {
+      var standalone = names.suggest(clean);
+      if (standalone) { done(null, standalone); return; }
+    }
+    if (platter) { done(null, platter); return; }
     if (!ref && !learned && dialogue.suggestion(input)) {
       done(null, {text:input, actions:[], unmatched:[input]});
       return;
     }
     var local = ref || learned || window.WcwLocal.parse(till.menu, ctx.lines, clean);
-    if (names && !ref && !learned && !local.actions.length && local.unmatched.length === 1) {
+    var first = local.actions[0];
+    var duplicate = first && first.op === 'add' && !first.zh && !first.en && names && names.duplicates[first.id];
+    if (names && !ref && !learned && (local.unmatched.length || local.actions.length > 1 || duplicate)) {
       var match = names.parse(clean, ctx.nameStart);
       if (match) {
+        // A sandwich "and fries" could be one menu item or two separate
+        // items. Keep both readings only if the exact parser found both.
+        var choice = match.nameChoices;
+        if (choice && choice.ids.length === 1 && !local.unmatched.length && local.actions.length === 2 &&
+            /(?:burger|steak)\s+(?:and|&)\s+(?:french\s+)?fries$/i.test(clean) &&
+            ((choice.ids[0] === 'steak:6' && first.id === 'steak:0') ||
+             (choice.ids[0] === 'steak:7' && first.id === 'steak:2')) &&
+            local.actions[1].id === 'app:7' && local.actions[1].opt < 0 &&
+            local.actions.every(function (a) { return a.op === 'add' && a.qty === 1 && !a.zh && !a.en; })) {
+          choice.separate = local.actions;
+        }
         if (part && part.multi) match.actions.forEach(function (a) { delete a.phrase; });
+        else if (!match.joinedKey && match.actions.length === 1 && !match.actions[0].zh && !match.actions[0].en) {
+          var phrase = book.extract(input);
+          if (phrase && phrase.qty === match.actions[0].qty && book.learnable(phrase.alias,true)) match.actions[0].phrase = phrase;
+        }
         done(null, match);
         return;
       }
@@ -445,7 +469,7 @@
   }
   function phoneHint() {
     return phone ? '短录音可提示说话人，长录音请核对复述' : mode === 'recording' ?
-      '中途停顿会继续录 · 说完点停止' : '整段录音 · 最长 5 分钟 · 支持简称';
+      '中途停顿会继续录 · 说完点停止' : '整段录音 · 最长 5 分钟 · 全菜单简称';
   }
   $('phoneMode').onclick = function () {
     if (!conversation) return;
@@ -469,7 +493,7 @@
     hide($('safariCopy'), !safari);
     hide($('clipImport'), !reason || !!retryId);
     if (!reason) return;
-    $('openSafari').href = 'https://lh1044413868-pixel.github.io/?ipad=14';
+    $('openSafari').href = 'https://lh1044413868-pixel.github.io/?ipad=15';
     $('micReason').textContent = reason === 'script' ? '录音组件未加载，处理完当前订单后请刷新。' :
       reason === 'insecure' ? '需要通过 HTTPS 打开网站才能使用麦克风。' :
       safari ? (home ? '旧图标无法录音。请用 Safari 打开下方网址，点「分享」再选「添加到主屏幕」。' :
@@ -1123,7 +1147,7 @@
     var words = entry(row, 'div', '');
     var choices = part.choices;
     if (part.role !== 'background') entry(words, 'strong', choices ?
-      (choices.ids.length > 1 ? '请选择菜品' : '是这道菜吗？') : '未计入');
+      (choices.ids.length > 1 || choices.separate ? '请选择菜品' : '是这道菜吗？') : '未计入');
     entry(words, 'div', part.text);
     var kind = part.role === 'background' ? '' : window.WcwDialogue.suggestion(part.text);
     function resolve(actions) {
@@ -1152,11 +1176,19 @@
           var dish = book.item(id), a = names.choice(choices, id);
           if (!a) return;
           var label = dish.zh, group = id.split(':')[0];
-          if (group === 'combo' && !/午餐$/.test(label)) label += ' · 套餐/午餐';
+          if (group === 'combo' && !/午餐$/.test(label)) label += ' · ' + (a.opt < 0 ? '套餐/午餐' : dish.o[a.opt].l.split(' ')[0]);
+          if (/^(ck|sea|beef|pork|veg|lm|efy)$/.test(group) && ids.some(function (key) {
+            return /^(combo|chef|meal):/.test(key);
+          })) label += ' · 单点';
           if (group === 'platter') label += '拼盘';
           if (group === 'chef') label += ' · 精选';
           if (group === 'app' && label === '鸡串') label += ' · 单点';
+          var count = /\((\d+)\)$/.exec(dish.en);
+          if (count && !/\d/.test(label)) {
+            label += '（' + count[1] + (/虾|鸡翅/.test(label) ? '只' : '个') + '）';
+          }
           if (choices.size) label += ' · ' + choices.size;
+          if (a.zh) label += ' · ' + a.zh;
           var exists = proposal.actions.some(function (x) { return x.id === id && x.op === 'add'; });
           var qty = exists ? '再加 ' + a.qty + ' × ' : a.qty === 1 ? '' : a.qty + ' × ';
           var option = button(hints, '', function () {
@@ -1166,9 +1198,25 @@
           option.disabled = !!waiting;
           option.setAttribute('data-candidate-id', id);
           entry(option, 'b', qty + label);
-          entry(option, 'span', a.opt < 0 ? '选规格' :
-            (a.qty > 1 ? '共 ' : '') + '$' + (a.qty * dish.o[a.opt].p).toFixed(2));
+          if (a.opt < 0) {
+            var prices = dish.o.map(function (o) { return o.p; });
+            var low = Math.min.apply(null,prices), high = Math.max.apply(null,prices);
+            entry(option, 'span', '选规格 · $' + low.toFixed(2) +
+              (low === high ? '' : '–$' + high.toFixed(2)) + (a.qty > 1 ? '/份' : ''));
+          } else {
+            entry(option, 'span', (a.qty > 1 ? '共 ' : '') + '$' + (a.qty * dish.o[a.opt].p).toFixed(2));
+          }
         });
+        if (choices.separate) {
+          var apart = button(hints, '', function () {
+            if (proposal.locked || !conversation || conversation.state().busy) return;
+            resolve(choices.separate);
+          });
+          apart.disabled = !!waiting;
+          apart.setAttribute('data-separate-fries', '1');
+          entry(apart, 'b', '分开点');
+          entry(apart, 'span', book.item(choices.separate[0].id).zh + ' + 薯条另选大小');
+        }
         if (ids.length > 4) {
           var more = button(hints, all ? '收起' : '查看全部 ' + ids.length + ' 项', function () { renderNames(!all); });
           more.className = 'more-names';
