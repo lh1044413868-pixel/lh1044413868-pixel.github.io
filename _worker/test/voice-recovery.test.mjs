@@ -88,6 +88,8 @@ test('a singular cheese fry, plural readback and second single are not three ord
 
 test('ambiguous phonetic hints require a choice, never a price or assumed quantity', () => {
   assert.equal(dialogue.suggestion('Cheese fire chicken wings.'),'wings');
+  assert.equal(dialogue.suggestion('Cheese fryer chicken wings.'),'wings');
+  assert.equal(dialogue.suggestion('Cheese fryer chicken wings and a Coke.'),'');
   assert.equal(dialogue.suggestion('funfai'),'fries');
   for (const t of ['two chicken wings','分five','七 five','fire chicken','cheese steak','funfai, five wings']) {
     assert.equal(dialogue.suggestion(t),'');
@@ -115,6 +117,9 @@ test('four individual wings change to one platter without disturbing earlier por
   assert.match(bill().lines.at(-1).note,/Ketchup/);
   say('那个不要了');
   assert.equal(bill().subtotal,8.75);
+  const independent = session();
+  independent.say('四只鸡翅','鸡翅拼盘配虾炒饭');
+  assert.deepEqual(independent.q.state().actions.map(a=>[a.id,a.qty]),[['wings:0',4],['platter:0',1]]);
   for (const n of [1,3,5,8]) {
     const s = session();
     s.say(n + '只鸡翅','改成拼盘配炒饭');

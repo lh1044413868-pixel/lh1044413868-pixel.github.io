@@ -19,12 +19,13 @@
   function suggestion(text) {
     var s = trimPhrase(text).toLowerCase().replace(/[-\s]+/g, ' ');
     if (/^(?:fun|fen|fan|分) ?(?:fai|fy|fry|fries|five)$/.test(s) && !/^分 ?five$/.test(s)) return 'fries';
-    if (/^cheese (?:fire|flies|price|prize)$/.test(s)) return 'cheese';
-    if (/^cheese (?:fire|five|5|fry|fries|flies|fai)(?: and)? (?:chicken )?wings?$/.test(s)) return 'wings';
+    if (/^cheese (?:fire|fryer|frier|flies|price|prize)$/.test(s)) return 'cheese';
+    if (/^cheese (?:fire|fryer|frier|five|5|fry|fries|flies|fai)(?: and)? (?:chicken )?wings?$/.test(s)) return 'wings';
     return '';
   }
   function packWings(menu, ctx, clean, input) {
     var line = ctx.lines[ctx.focus], value = clean.toLowerCase();
+    if (/^鸡翅拼盘/.test(value)) return;
     if (!line || line.id !== 'wings:0' ||
         !/^(?:(?:那个|这个|刚才的)?(?:改成|改为|换成|换为|要)?(?:鸡翅)?拼盘|(?:改成|换成)?配(?:炒饭|薯条|捞面|[鸡牛虾]|叉烧)|(?:(?:make (?:that|it)|change (?:it )?to) )?(?:a )?platter\b|with (?:fries|french fries|(?:[\w]+ )?(?:fried rice|lo mein))$)/.test(value)) return;
     var uncertain = {text:input,actions:[],unmatched:[input]};
