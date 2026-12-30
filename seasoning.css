@@ -43,16 +43,4 @@
 .seasonings button:active {
   opacity: .76;
 }
-.season-open{color:var(--g);background:var(--soft);font-weight:600;font-size:15px;border-radius:8px;min-height:44px;margin-right:6px;padding:0 10px;flex:none}
-.season-open[aria-expanded=true]{color:white;background:var(--g)}
 .season-tip{color:var(--r);font-size:14px}
-@media(max-width:420px){
-  .season-open{margin:0;font-size:14px;padding:0 7px}
-  .rv-head .rv-name{margin:0 6px}
-  .rv-head .rv-tag{font-size:13px;padding:3px 5px}
-  .rv-head .rv-skip{font-size:14px;padding:0 3px}
-  .rv-head .rv-zh{font-size:16px}
-}
-@media(max-width:360px){
-  .rv-item:not(.rv-remove) .rv-head .rv-tag{display:none}
-}

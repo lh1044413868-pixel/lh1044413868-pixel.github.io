@@ -55,13 +55,14 @@
 
     function render() {
       var q = key(search.value);
+      var drink = window.WcwLocal && window.WcwLocal.drinkId(search.value);
       list.textContent = '';
       tabs.forEach(function (tab) {
         tab.button.setAttribute('aria-pressed', String(tab.id === category));
       });
       choices.forEach(function (entry) {
         if (category && category !== entry.cat.id) return;
-        if (q && entry.key.indexOf(q) < 0) return;
+        if (drink && entry.cat.id === 'drink' ? entry.id !== drink : q && entry.key.indexOf(q) < 0) return;
         var b = node(list, 'button', 'item');
         b.setAttribute('data-wp-id', entry.id);
         var names = node(b, 'span', 'names');

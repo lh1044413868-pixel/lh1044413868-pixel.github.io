@@ -44,8 +44,9 @@ test('split notes in both languages, then edit one line without changing the dra
 });
 
 test('unknown dishes, missing sizes and invalid changes cannot be silently billed', () => {
-  const { actions, unmatched } = local.parse(menu, [], '一份牛炒饭，一杯可乐');
-  assert.deepEqual(unmatched, ['一杯可乐']);
+  const { actions, unmatched } = local.parse(menu, [], '一份牛炒饭，一份三文鱼寿司');
+  assert.deepEqual(unmatched, ['一份三文鱼寿司']);
+  assert.deepEqual(actions.map(a => a.id), ['fr:4']);
   assert.equal(actions[0].opt, -1);
   assert.throws(() => order.apply(menu, [], actions), /规格/);
   const [add] = local.parse(menu, [], '一份大牛炒饭').actions;

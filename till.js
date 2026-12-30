@@ -133,9 +133,11 @@ window.WcwTill = function (translate) {
     var h = '';
     if (q) {
       var t = q.toLowerCase();
+      var drink = window.WcwLocal && window.WcwLocal.drinkId(t);
       M.forEach(function (c) {
         c.items.forEach(function (it, i) {
-          if ((it.zh + ' ' + it.en).toLowerCase().indexOf(t) >= 0) h += dishBtn(c, i);
+          if (drink && c.id === 'drink' ? drink === 'drink:' + i :
+              (it.zh + ' ' + it.en).toLowerCase().indexOf(t) >= 0) h += dishBtn(c, i);
         });
       });
       $('dishes').innerHTML =
@@ -168,6 +170,14 @@ window.WcwTill = function (translate) {
   }
   function canTranslate(note) {
     return note && note.trim() && !(/[\u3400-\u9fff]/.test(note) && /\s\/\s.*[a-z]/i.test(note));
+  }
+  var drinks = M.filter(function (c) { return c.id === 'drink'; })[0];
+  function isDrink(line) {
+    // Preview actions carry menu IDs. Saved and manual ticket lines carry dish names.
+    if (line.id) return /^drink:/.test(line.id);
+    return drinks && drinks.items.some(function (item) {
+      return item.en === line.en && item.zh === line.zh;
+    });
   }
   var seasonings = [
     { zh: '盐', en: 'Salt', mentions: /[盐鹽咸鹹钠鈉]|salt|sodium/i },
@@ -219,9 +229,9 @@ window.WcwTill = function (translate) {
     order[k].note = input.value;
     var row = input.parentNode.parentNode;
     var buttons = row.querySelectorAll('[data-season]');
-    seasonings.forEach(function (s, i) {
-      buttons[i].setAttribute('aria-pressed', parts.selected.indexOf(s.zh) >= 0 ? 'true' : 'false');
-    });
+    for (var i = 0; i < buttons.length; i++) {
+      buttons[i].setAttribute('aria-pressed', String(parts.selected.indexOf(seasonings[i].zh) >= 0));
+    }
     var tools = row.querySelector('.translate-tools');
     tools.hidden = !canTranslate(parts.source);
     tools.innerHTML = '<button data-translate="' + k + '">AI 翻译备注</button>';
@@ -250,24 +260,13 @@ window.WcwTill = function (translate) {
     updateNote(input, k);
   }
   // Voice edits live on the temporary preview row, never on the live ticket.
-  function reviewSeasoning(head, row, action, changed) {
+  function reviewSeasoning(tools, row, action, changed) {
+    if (isDrink(action)) return;
     var parts = noteParts([action.zh, action.en].filter(Boolean).join(' / '));
-    var open = document.createElement('button'), panel = document.createElement('div');
-    open.type = 'button';
-    open.className = 'season-open';
-    open.textContent = '调料';
-    open.setAttribute('aria-expanded', 'false');
-    head.insertBefore(open, head.querySelector('.rv-skip'));
-    panel.hidden = true;
+    var panel = document.createElement('div');
+    panel.className = 'rv-season';
     panel.innerHTML = seasoningButtons(0, parts.selected) + '<div role="status" class="season-tip"></div>';
-    row.insertBefore(panel, row.querySelector('.rv-edit'));
-    open.onclick = function () {
-      panel.hidden = !panel.hidden;
-      open.setAttribute('aria-expanded', String(!panel.hidden));
-      if (!panel.hidden && panel.getBoundingClientRect().bottom > $('voiceScroll').getBoundingClientRect().bottom) {
-        $('voiceScroll').scrollTop += row.getBoundingClientRect().top - $('voiceScroll').getBoundingClientRect().top;
-      }
-    };
+    tools.insertBefore(panel, tools.firstChild);
     panel.onclick = function (event) {
       var b = closestBtn(event.target);
       if (!b || !panel.contains(b)) return;
@@ -287,7 +286,7 @@ window.WcwTill = function (translate) {
         if (!label) {
           label = document.createElement('div');
           label.className = 'rv-note';
-          row.insertBefore(label, panel);
+          row.appendChild(label);
         }
         label.textContent = note;
       }
@@ -347,7 +346,7 @@ window.WcwTill = function (translate) {
               '" rows="1" placeholder="备注 / Note">' +
               esc(l.note || '') +
               '</textarea></div>' +
-              seasoningButtons(k, parts.selected) +
+              (isDrink(l) ? '' : seasoningButtons(k, parts.selected)) +
               '<div class="translate-tools"' +
               (canTranslate(parts.source) ? '' : ' hidden') +
               '><button data-translate="' +

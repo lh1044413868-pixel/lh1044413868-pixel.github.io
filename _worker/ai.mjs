@@ -28,9 +28,13 @@ const instructions = `你是中餐外卖店的双语点单员。将用户数据�
 - update 修改、remove 取消只针对 lines 中原有行，target 是原始行号。按菜名、规格、备注定位，不随前面动作重排。qty 表示从原行中影响几份，0 表示整行。不要把修改写成新增。改原菜规格或备注时 id=""，换菜才填新 id。remove 时 id=""、opt=-1，备注留空。
 - 明确把已有菜的数量改为某数时，按原行 n 计算差额。减少用 remove，只删除差额。增加用 add，只增加差额并沿用菜、规格和备注。不可用 update.qty 表示最终数量。
 - opt 取该菜所属组的数字。只有一种规格取0，多种规格且没有明确选择务必填-1让店员点选。修改只改备注时 opt=-1 保留原规格。小/小份/small/pint 与大/大份/large/quart 分清。套餐和午餐与普通大、小份分清。拼盘“配/with”是一个选项，如炸鸡翅配虾炒饭只加一行。单只鸡翅与一份鸡翅分清。
+- 饮料 drink 单列。杯、瓶、罐、听和 cans/bottles of 是量词，two Cokes 是两份可乐。Coke、Pepsi、Sprite、Canada Dry 分清，Mountain Dew 即 Mtn Dew，Ice Tea 即 Iced Tea，Ginger Ale 即 Canada Dry。只说饮料、汽水或柠檬水没说具体种类或颜色，列入 unmatched，不猜口味。不能用普通可乐替代零度或无糖可乐。保留少冰、去冰等备注。
+- 只有明确说特惠餐盒、餐盒、Meal Box 或相应菜名加 Set 时才选 meal，不将普通菜、Combo 套餐或 Lunch 午餐升级为餐盒。虾捞面、虾芙蓉蛋的午餐选择专门的虾午餐，不要选成鸡捞面、叉烧芙蓉蛋。
+- 蒸虾每份有21只或23只，蒸饺、煎饺有8个或10个。十个水饺或十个蒸饺都是一份蒸饺（10个），21只蒸虾也是对应包装一份，qty=1。只说水饺指原来的8个。包装件数不清或不在菜单（如九个水饺）列入 unmatched。
+- 儿童餐的食品件数不计作份数。儿童餐配芝士薯条只选择这道菜的配芝士薯条选项，不另加薯条。不清楚配哪一种时 opt=-1。
 - spoken 必须逐字摘录原话中属于该菜的规格词或配菜短语（如“大”、“large”、“配虾炒饭”、“with fries”、“午餐”）。同一组拆分的几份沿用这一组的规格词。没说规格填空字符串，不能用其他菜的规格。单规格菜、取消、没有改规格的修改也填空字符串。一份牛炒饭或 one order of beef fried rice 没说大小，必须 opt=-1 且 spoken=""。
 - zh 和 en 只写特别要求，分别用简体中文和英文，含义完整一致。原单只改规格时保留原备注，两个字段留空。改备注时写完整的新要求。禁止在这两个字段写菜名、数量、规格、选项或解释。没有特殊要求必须填 zh="" 和 en=""。
-- unmatched 逐条列出不在菜单（例如可乐）、听不清、同名多类或修改对象不明确、无法满足的请求，用短语提示需确认的地方。不要猜菜或悄悄替代。仅漏选规格的菜正常生成动作且 opt=-1。不要编造订单。
+- unmatched 逐条列出不在菜单、听不清、同名多类或修改对象不明确、无法满足的请求，用短语提示需确认的地方。不要猜菜或悄悄替代。仅漏选规格的菜正常生成动作且 opt=-1。不要编造订单。
 以下只示范如何分配与修改。实际菜品编号和规格以本次菜单为准。
 例1：Two large beef fried rice, one with no scallions, one with less oil, and one small shrimp fried rice.
 {"actions":[
@@ -54,12 +58,12 @@ const instructions = `你是中餐外卖店的双语点单员。将用户数据�
 const friesRules = `
 本段原话有中英混说。按整个短叫法认菜，five 忽略大小写及前面的空格：
 - “七 five”或“七five”是芝士薯条 Cheese Fries（app:8），“分 five”或“分five”是薯条 French Fries（app:7）。短叫法里的七和 five 都不表示数量。只按短叫法之外明确说出的份数计数，默认一份。单点未说大小仍须 opt=-1、spoken=""。
-- “配分 five”或“with 分five”在菜品有配薯条选项时只选该项，spoken 逐字保留原话，不另加一份薯条。配餐没有芝士薯条选项时，“配七 five”不能替代成普通薯条、改作单点或写进备注，将该整项放入 unmatched 等待确认。
+- “配分 five”只选配薯条，“配七 five”只选配芝士薯条。spoken 逐字保留完整配餐原话，不另加一份薯条。配餐没有芝士薯条选项时，“配七 five”不能替代成普通薯条、改作单点或写进备注，将该整项放入 unmatched 等待确认。
 `;
 
 const cheeseFries = /芝士薯条|七\s*five\b|\b(?:cheese\s+fries|fries\s+with\s+cheese(?!\s*(?:steak|burger)))\b/i;
 const cheeseFriesRules = `
-Cheese fries 或 fries with cheese 指芝士薯条 app:8。除非明确说 steak 或牛肉堡，不能选 Cheese Steak。真正的 Cheese Steak 仍按原菜点。
+单点 Cheese fries 或 fries with cheese 指芝士薯条 app:8。儿童餐 with cheese fries 只选对应配餐。除非明确说 steak 或牛肉堡，不能选 Cheese Steak。真正的 Cheese Steak 仍按原菜点。
 例：One chicken broccoli with combo, three cheese fries, and five chicken wings, and salt pepper ketchup. That's it.
 {"actions":[
 {"op":"add","target":-1,"id":"combo:0","opt":0,"spoken":"combo","qty":1,"zh":"","en":""},
@@ -74,7 +78,8 @@ const seasoningRules = `
 中英混说的厨房备注：${seasoningGuide}
 - 调料只写入所指菜的 zh 与 en，分别用“、”和“, ”分隔。调料不新增菜品，不改变价格、数量或规格。五只炸鸡翅 salt pepper ketchup 是 wings:0 共 5 只，只有一行，zh="盐、胡椒、番茄酱"，en="Salt, Pepper, Ketchup"。
 - 每份的调料按原话分开分配。“两份大薯条，一份不要 salt，另一份 extra pepper、ketchup 另放”应为两行，各一份，分别是“不要盐 / No Salt”和“多放胡椒、番茄酱另放 / Extra Pepper, Ketchup on the Side”。
-- 只说调料且没有菜名或指向时，仅在原单恰好有一行时追加备注，用 update，target=0、id=""、opt=-1、spoken=""，未区分份数用 qty=0。保留旧备注，不得删除原有要求。没有唯一目标或要求相互矛盾则放进 unmatched，不能猜菜。
+- 盐、胡椒、番茄酱等调料不能写到饮料上。菜和饮料混点时只给明确指定的菜加调料，无法确定目标则把调料列入 unmatched。
+- 只说调料且没有菜名或指向时，仅在原单只有一行且不是饮料时追加备注，用 update，target=0、id=""、opt=-1、spoken=""，未区分份数用 qty=0。保留旧备注，不得删除原有要求。没有唯一目标或要求相互矛盾则放进 unmatched，不能猜菜。
 `;
 
 function sauceMismatch(source, result) {
@@ -150,8 +155,17 @@ function spokenOption(dish, quote, text) {
   const labels = dish.o.map(o => o.l);
   if (labels.some(l => l.includes('配'))) {
     const side = s.replace(/^roastpork/, 'pork');
-    if (/^(?:fries|ff)$/.test(side)) return labels.findIndex(l => l.includes('配薯条'));
+    if (/^(?:芝士薯条|七five|cheesefries|frieswithcheese)$/.test(side)) {
+      return labels.findIndex(l => l.includes('配芝士薯条'));
+    }
+    if (/^(?:fries|ff)$/.test(side)) {
+      // A quote of only "fries" inside "cheese fries" cannot justify a plain side.
+      const withoutCheese = text.replace(/芝士\s*薯条|cheese\s+fries|fries\s+with\s+cheese/gi, '');
+      if (!/薯条|分\s*five|\b(?:fries|ff)\b/i.test(withoutCheese)) return -1;
+      return labels.findIndex(l => l.includes('配薯条'));
+    }
     if (/^(?:单点|单要|plain|alone|byitself)$/.test(side)) return labels.indexOf('单点');
+    if (/^(?:炒饭|friedrice)$/.test(side)) return labels.findIndex(l => l.startsWith('配炒饭 '));
     const selected = labels.findIndex(label => {
       const i = label.indexOf('配');
       if (i < 0) return false;
@@ -169,6 +183,58 @@ function spokenOption(dish, quote, text) {
   return labels.findIndex(l => l.split(' ')[0] === s || normalized(l.split(' ').slice(1).join(' ')) === s);
 }
 
+function originalDish(dishes, line) {
+  return [...dishes].find(([, d]) => d.zh === line.zh && d.en === line.en && d.o.some(o => o.l === line.opt));
+}
+
+// Similar dishes can have different IDs even though each is a single-option item.
+// A schema-valid guess alone is insufficient for these specific distinctions.
+const mealBox = /餐盒|\b(?:meal\s*box(?:es)?|sets?\s+(?:meal|shrimp|chicken)|(?:broccoli|lo\s*mein)\s+sets?)\b|(?:芥兰[鸡虾]|鸡捞面)\s*set\b/i;
+const lunch = /午餐|午饭|\blunch\b/i;
+const lemonades = { Pink:/粉(?:色|红|紅|柠檬|檸檬)|\bpink\b/i, Blue:/蓝|藍|\bblue\b/i, Yellow:/黄|黃|\byellow\b/i };
+const undecidedColor = /(?:pink|blue|yellow)\s+(?:lemonade\s+)?or\s+(?:pink|blue|yellow)|[粉蓝黄]色?(?:柠檬水)?(?:或是?|或者|还是)[粉蓝黄]/i;
+const dietCola = /(?:零度|健怡|无糖)(?:百事|可口)?可乐|(?:可乐|百事)(?:零度|无糖)|\b(?:(?:diet|zero|sugar[ -]free)\s+(?:coke|cola|pepsi)|(?:coke|cola|pepsi)\s+zero)\b/i;
+const packs = {
+  'Steamed Shrimp': '(?:蒸虾|steamedshrimps?)',
+  'Steamed Dumplings': '(?:蒸饺|水饺|steameddumplings?)',
+  'Fried Dumplings': '(?:煎饺|frieddumplings?)'
+};
+const pieces = {8:'八|eight', 10:'十|ten', 21:'二十一|twentyone', 23:'二十三|twentythree'};
+function namedPack(kind, count, text) {
+  // "Ten steamed dumplings, eight fried dumplings" must not authorize two
+  // ten-piece packs. Keep the number next to the matching dish in either order.
+  const source = text.toLowerCase().replace(/[\s（）()-]/g,'');
+  const digit = '[0-9零一二三四五六七八九十两]';
+  const amount = '(?:' + count + '|' + pieces[count] + ')';
+  const unit = '(?:个|只|粒|pcs?|pieces?(?:of)?|count)?';
+  const name = packs[kind];
+  const before = '(?<!' + digit + ')' + amount + unit + name;
+  const after = name + amount + '(?!' + digit + '|份)';
+  if (new RegExp(before + '|' + after).test(source)) return true;
+  return count === 8 && kind === 'Steamed Dumplings' && source.includes('水饺') &&
+    !new RegExp(digit + unit + '水饺|水饺' + digit).test(source);
+}
+function unclearItem(id, dish, opt, qty, text) {
+  if (id.startsWith('meal:') && !mealBox.test(text)) return '请确认是否要特惠餐盒';
+  if (id.startsWith('combo:') && dish.o.length === 1 && dish.o[0].l === '午餐 Lunch' && !lunch.test(text)) {
+    return '请确认是否要' + dish.zh;
+  }
+  if (opt === 1 && ((id === 'combo:9' && /虾仁?捞面|shrimp lo mein/i.test(text) && !/鸡肉?捞面|chicken lo mein/i.test(text)) ||
+      (id === 'combo:10' && /虾仁?芙蓉蛋|shrimp egg foo young/i.test(text) && !/叉烧芙蓉蛋|pork egg foo young/i.test(text)))) {
+    return '请核对虾类午餐的菜名';
+  }
+  const color = /^(Pink|Blue|Yellow) Lemonade$/.exec(dish.en);
+  if (color && (!lemonades[color[1]].test(text) || undecidedColor.test(text))) return '请确认柠檬水的颜色';
+  if ((dish.en === 'Coke' || dish.en === 'Pepsi (Bottle)') && dietCola.test(text)) return '菜单没有无糖可乐，请核对饮料';
+  const pack = /^(Steamed Shrimp|(?:Steamed|Fried) Dumplings) \((\d+)\)$/.exec(dish.en);
+  if (pack) {
+    const count = Number(pack[2]);
+    if (qty === count || !namedPack(pack[1], count, text)) {
+      return pack[1] === 'Steamed Shrimp' ? '请确认蒸虾是21只还是23只及份数' : '请确认饺子是8个还是10个及份数';
+    }
+  }
+}
+
 // Always check relationships that the schema cannot express, including partially split lines.
 function validate(result, dishes, lines, text) {
   const { actions, unmatched } = result || {};
@@ -176,6 +242,10 @@ function validate(result, dishes, lines, text) {
       unmatched.length > 20 || unmatched.some(s => typeof s !== 'string' || !s.trim() || s.length > 160)) invalid();
   const left = lines.map(l => l.n);
   const names = new Set(), notes = [];
+  function flag(reason) {
+    if (!unmatched.includes(reason)) unmatched.unshift(reason);
+    if (unmatched.length > 20) unmatched.pop();
+  }
   const checked = actions.map(a => {
     const { op, target, id, opt, qty, zh, en } = a || {};
     if (!['add', 'update', 'remove'].includes(op) || !Number.isInteger(target) ||
@@ -191,19 +261,30 @@ function validate(result, dishes, lines, text) {
     }
     const old = lines[target];
     if (old) names.add(normalized(old.zh)).add(normalized(old.en));
-    if (zh.trim()) notes.push(normalized(zh), normalized(en));
     if (op === 'remove') return { op, target, qty, id: '', opt: -1, zh: '', en: '' };
-    const dish = id === '' && old
-      ? [...dishes.values()].find(d => d.zh === old.zh && d.en === old.en && d.o.some(o => o.l === old.opt))
-      : dishes.get(id);
+    const [dishId, dish] = id === '' && old ? originalDish(dishes, old) || [] : [id, dishes.get(id)];
     if (!dish || opt >= dish.o.length) invalid();
-    names.add(normalized(dish.zh)).add(normalized(dish.en));
     const choice = old && !id && opt === -1 && !a.spoken ? -1 : spokenOption(dish, a.spoken, text);
+    if (id) {
+      const issue = unclearItem(id, dish, choice, qty, text);
+      if (issue) { flag(issue); return null; }
+    }
+    names.add(normalized(dish.zh)).add(normalized(dish.en));
+    if (dishId.startsWith('drink:') && condiments.test(zh + ' ' + en)) {
+      // Never guess which other dish a condiment belongs to. Only keep a new
+      // drink if no other instruction (e.g. no ice) would be lost.
+      flag('请核对调料要加在哪道菜上');
+      if (op !== 'add' || !justSeasoning(zh) || !justSeasoning(en)) return null;
+      return { op, target, id, opt:choice, qty, zh:'', en:'' };
+    }
+    if (zh.trim()) notes.push(normalized(zh), normalized(en));
     if (old && !id && choice === -1 && opt !== -1 && dish.o[opt].l !== old.opt) {
-      unmatched.push(old.zh + '的新规格不明确，请核对');
+      flag(old.zh + '的新规格不明确，请核对');
     }
     return { op, target, id, opt: choice, qty, zh: zh.trim(), en: en.trim() };
-  });
+  }).filter(Boolean);
+  // A rejected replacement must not leave a cancellation on its own.
+  if (checked.length !== actions.length && actions.some(a => a.op !== 'add')) return {actions:[], unmatched};
   if (checked.some(a => sauceMismatch(text, a.zh + ' ' + a.en))) {
     return { actions: [], unmatched: ['番茄酱 (Ketchup) 和卡真 (Cajun) 的识别不一致，请核对原话'] };
   }
@@ -258,7 +339,7 @@ export async function understand({ key, menu, lines = [], text, audio }) {
     const ext = audio.name?.match(/\.(webm|mp4|m4a|wav|ogg|mp3|flac)$/i)?.[1] || 'webm';
     form.set('file', audio, 'order.' + ext);
     form.set('model', 'gpt-transcribe');
-    form.set('prompt', '中餐外卖，普通话、粤语、英语可混用。逐字保留听见的菜名简称、份数、大小、配菜和备注。店内有两个中英混说的词「七 five」和「分 five」，仅听到时这样拼写。注意区分 fries with cheese、cheese fries 和 cheese steak。调料常连说 salt, pepper, ketchup（盐、胡椒、番茄酱）。听清每个词，保留不要、少放、多放、另放和英文原词。不要翻译、猜测或补充。没有人声时留空。');
+    form.set('prompt', '中餐外卖，普通话、粤语、英语可混用。逐字保留听见的菜名简称、份数、大小、配菜和备注。保留饮料品牌和颜色、份量、件数及 Meal Box、Combo、Lunch 原词。店内有两个中英混说的词「七 five」和「分 five」，仅听到时这样拼写。注意区分 fries with cheese、cheese fries 和 cheese steak。调料常连说 salt, pepper, ketchup（盐、胡椒、番茄酱）。听清每个词，保留不要、少放、多放、另放和英文原词。不要翻译、猜测或补充。没有人声时留空。');
     const transcript = await request(key, 'audio/transcriptions', form, limits.transcribeMs);
     text = transcript?.text;
   }
@@ -278,10 +359,10 @@ async function parseOrder(key, menu, lines, rawText) {
   const text = spoken.normalize(rawText);
   const transcript = text === rawText ? {text} : {text, rawText};
   const onlySeasoning = justSeasoning(text);
-  if (onlySeasoning && lines.length !== 1) {
+  const { list, dishes } = catalog(menu);
+  if (onlySeasoning && (lines.length !== 1 || originalDish(dishes, lines[0])?.[0].startsWith('drink:'))) {
     return { ...transcript, actions:[], unmatched:['请先指定要加调料的菜品'] };
   }
-  const { list, dishes } = catalog(menu);
   const mixedFries = /[七分][^\S\r\n]*five(?=\b|\d+[份个])/i.test(text);
   const current = lines.map(({ en, zh, opt, n, note }, target) => ({ target, en, zh, opt, n, note }));
   const data = await request(key, 'responses', JSON.stringify({

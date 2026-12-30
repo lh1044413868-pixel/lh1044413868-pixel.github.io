@@ -10,7 +10,9 @@
     ['不要味精', 'No MSG', /(?:不要(?:放)?味精|不[放加]味精|(?:no|without)msg)$/],
     ['不要辣', 'Not Spicy', /(?:不要辣|不辣|不[放加]辣|notspicy|nospice)$/],
     ['少辣', 'Mild', /(?:少辣|微辣|lessspicy|mild)$/],
-    ['加辣', 'Extra Spicy', /(?:加辣|特辣|extraspicy)$/]
+    ['加辣', 'Extra Spicy', /(?:加辣|特辣|extraspicy)$/],
+    ['去冰', 'No Ice', /(?:去冰|不要冰块?|不加冰块?|免冰|无冰|noice|withoutice)$/, /冰|\bice\b/i, 'drink'],
+    ['少冰', 'Less Ice', /(?:少冰|少放冰块?|lessice|lightice)$/, /冰|\bice\b/i, 'drink']
   ];
 
   // Match whole kitchen instructions before their shorter forms. The ingredient
@@ -35,8 +37,8 @@
   });
   notes.push(['酱汁另放', 'Sauce on the Side', /(?:酱汁?另放|sauceontheside)$/]);
 
-  function noteUpdate(line) {
-    var a = action('update', 0, '', -1, 0);
+  function noteUpdate(line, target) {
+    var a = action('update', target, '', -1, 0);
     var old = (line.note || '').trim(), slash = old.indexOf(' / ');
     if (slash > 0) {
       a.zh = old.slice(0, slash);
@@ -80,6 +82,71 @@
       .replace(/套餐|combo/g, '套餐').replace(/午餐|lunch/g, '午餐');
   }
 
+  // Whole names only. In particular, 百事可乐 is one drink, and lemonade
+  // without a color cannot identify a menu item.
+  var drinkNames = [
+    '可口可乐|可乐|Coke|Coca Cola|Cola',
+    '雪碧|Sprite',
+    '激浪|激浪汽水|Mountain Dew|Mtn Dew|Mt Dew',
+    '瓶装水|水|矿泉水|纯净水|Water|Bottled Water|Mineral Water',
+    '加拿大干姜汽水|加拿大干姜|干姜汽水|姜汁汽水|姜汽水|干姜水|Canada Dry|Ginger Ale|Canada Dry Ginger Ale',
+    '瓶装百事|瓶装百事可乐|百事可乐|百事|Pepsi|Pepsi Cola|Bottled Pepsi|Pepsi Bottle',
+    '冰红茶|冰茶|Iced Tea|Ice Tea|Iced Black Tea',
+    '粉色柠檬水|粉红色柠檬水|粉红柠檬水|粉柠檬水|Pink Lemonade',
+    '蓝色柠檬水|蓝柠檬水|Blue Lemonade',
+    '黄色柠檬水|黄柠檬水|Yellow Lemonade',
+    '水果宾治|水果潘趣|水果宾治汁|Fruit Punch'
+  ];
+  var drinks = Object.create(null), longestDrink = 0;
+  drinkNames.forEach(function (group, i) {
+    group.split('|').forEach(function (name) {
+      var s = key(name);
+      drinks[s] = 'drink:' + i;
+      if (/^[a-z]+$/.test(s)) {
+        s += /ch$/.test(s) ? 'es' : 's';
+        drinks[s] = 'drink:' + i;
+      }
+      longestDrink = Math.max(longestDrink, s.length);
+    });
+  });
+  function drinkId(name) {
+    return typeof name === 'string' ? drinks[key(name)] || '' : '';
+  }
+  var drinkPart = new RegExp(Object.keys(drinks).filter(function (s) { return s.length > 1; }).join('|'));
+  function hasDrinkPart(name) {
+    return typeof name === 'string' && drinkPart.test(key(name));
+  }
+
+  function mealNames(it) {
+    var zh = it.zh.replace(/特惠餐盒$/, ''), en = it.en.replace(/ Meal Box$/, '');
+    var names = [zh, en, en.replace(' with ', ' '), en.replace(' with ', ' and ')];
+    var result = [];
+    names.forEach(function (name) {
+      ['特惠餐盒', '餐盒', 'Meal Box', 'Meal Boxes', 'Set'].forEach(function (box) {
+        result.push(name + ' ' + box, box + ' ' + name);
+      });
+    });
+    return result;
+  }
+
+  // The number inside an appetizer's name is a pack count, not an order
+  // quantity. Register both spoken orders of the count only for these packs.
+  function packNames(it, names) {
+    var pack = /^(Steamed Shrimp|(?:Steamed|Fried) Dumplings) \((\d+)\)$/.exec(it.en);
+    if (!pack) return;
+    var zh = it.zh.split('（')[0], unit = /Shrimp/.test(pack[1]) ? '只' : '个';
+    var count = pack[2], digits = {8:'八', 10:'十', 21:'二十一', 23:'二十三'};
+    var kinds = zh === '水饺' ? [zh, '蒸饺'] : zh === '蒸饺' ? [zh, '水饺'] : [zh];
+    kinds.forEach(function (name) {
+      if (name !== '水饺' || zh === name) names.push(name);
+      [count, digits[count]].forEach(function (n) {
+        names.push(name + n + unit, n + unit + name, name + n, n + name);
+      });
+    });
+    names.push(count + ' ' + pack[1], count + ' pieces of ' + pack[1], count + ' pieces ' + pack[1],
+      count + ' piece ' + pack[1], count + ' count ' + pack[1]);
+  }
+
   // Keep all matches until a spoken option or an existing ticket disambiguates them.
   function catalog(menu) {
     var map = Object.create(null);
@@ -91,6 +158,20 @@
           if (s) (map[s] || (map[s] = [])).push({id:id, item:it, opt:opt});
         }
         var names = [it.zh, it.en];
+        if (cat.id === 'drink') Object.keys(drinks).forEach(function (s) {
+          if (drinks[s] === id) register(s, 0);
+        });
+        if (cat.id === 'meal') names = mealNames(it);
+        if (cat.id === 'app') packNames(it, names);
+        if (cat.id === 'kids' && /^儿童餐/.test(it.zh)) {
+          var child = /^儿童餐\s*(\d+)\s*(.+)$/.exec(it.zh), kid = it.en.replace(/^Kids:\s*\d+\s*/, '');
+          if (child) {
+            var count = child[1], food = child[2], unit = food === '鸡翅' || food === '炸虾' ? '只' : '个';
+            names.push('儿童餐' + food, '儿童' + food, '儿童' + food + '餐', '儿童餐' + count + unit + food,
+              '儿童套餐' + food, food + '儿童餐', '儿童餐' + '零一两三四五'.charAt(+count) + unit + food,
+              'Kids ' + kid, 'Kids Meal ' + kid, 'Kids Meal ' + count + ' ' + kid);
+          }
+        }
         if (/\(\d+\)$/.test(it.en)) names.push(it.en.replace(/\s*\(\d+\)$/, ''));
         if (/^Roast Pork /.test(it.en)) names.push(it.en.slice(6));
         if (/^House Special /.test(it.en)) names.push(it.en.replace('House Special', 'House'));
@@ -106,6 +187,14 @@
           if (/^套餐/.test(o.l)) { register('虾捞面套餐', opt); register('shrimp lo mein combo', opt); }
           if (/^午餐/.test(o.l)) { register('鸡捞面午餐', opt); register('chicken lo mein lunch', opt); }
         });
+        if (it.zh === '芙蓉蛋：虾（套餐）/ 叉烧（午餐）') it.o.forEach(function (o, opt) {
+          if (/^套餐/.test(o.l)) { register('虾芙蓉蛋套餐', opt); register('shrimp egg foo young combo', opt); }
+          if (/^午餐/.test(o.l)) { register('叉烧芙蓉蛋午餐', opt); register('pork egg foo young lunch', opt); }
+        });
+        if (cat.id === 'combo' && /午餐$/.test(it.zh) && it.o.length === 1) {
+          var lunch = it.zh.slice(0, -2), nameEn = it.en.replace(/ Lunch$/, '');
+          names.push('午餐' + lunch, 'Lunch ' + nameEn, nameEn + ' Lunch Special', 'Lunch Special ' + nameEn);
+        }
         names.forEach(function (name) {
           register(name, it.o.length === 1 ? 0 : -1);
           it.o.forEach(function (o, opt) {
@@ -120,6 +209,13 @@
               var side = o.l.slice(label.length).trim().replace('F.R.', 'Fried Rice').replace('L.M.', 'Lo Mein');
               register(name + ' with ' + side, opt);
               if (label === '配薯条') register(name + ' with french fries', opt);
+              if (label === '配芝士薯条') {
+                register(name + ' with cheese fries', opt);
+                register(name + ' with 芝士薯条', opt);
+                register(name + ' 配 cheese fries', opt);
+              }
+              if (label === '配薯条' && side === 'FF') register(name + ' with fries', opt);
+              if (label === '配炒饭' && side === 'FR') register(name + ' with fried rice', opt);
             }
           });
         });
@@ -129,16 +225,53 @@
   }
 
   function quantity(s) {
-    var m = /^(\d+|[一二三四五六七八九两]?十[一二三四五六七八九]?|[一二三四五六七八九两])(只|份|个|碗|杯|orders?(?:of)?|pieces?(?:of)?)?/.exec(s);
+    var m = /^(\d+|[一二三四五六七八九两]?十[一二三四五六七八九]?|[一二三四五六七八九两])(只|份|个|碗|杯|[瓶罐](?!装)|听|(?:orders?|pieces?|(?:bottle(?!d)|can(?!ada)|cup)(?:s(?!prite))?)(?:of)?)?/.exec(s);
     if (!m) return {qty:0, rest:s, unit:''};
     var digits = '零一二三四五六七八九', n = m[1].replace('两', '二').split('十');
     var qty = n.length > 1 ? (digits.indexOf(n[0]) || 1) * 10 + digits.indexOf(n[1]) : Number(n[0]) || digits.indexOf(n[0]);
     return {qty:qty, rest:s.slice(m[0].length), unit:m[2] || ''};
   }
 
+  // Keep alternative word boundaries until the whole phrase matches. For
+  // example "coke sprite" is not "cokes" followed by an unknown "prite".
+  // Allow counted dishes next to drinks, never an arbitrary split of a dish.
+  function joinedDrinks(s, map, personal) {
+    if (!drinkPart.test(s) && s.indexOf('水') < 0) return;
+    var reached = [{drink:false}], parts = [];
+    for (var i = 0; i < s.length; i++) {
+      if (!reached[i]) continue;
+      var start = i + (/^[+&]$/.test(s.charAt(i)) && i ? 1 : 0);
+      var tail = s.slice(start), q = quantity(tail);
+      if (q.qty > 99 || (!q.qty && tail !== q.rest)) continue;
+      var allowFood = q.qty && !drinkUnit(q.unit) && (!i || reached[i].drink);
+      var limit = Math.min(q.rest.length, allowFood ? 48 : longestDrink);
+      for (var n = limit; n > 0; n--) {
+        var end = s.length - q.rest.length + n;
+        if (reached[end]) continue;
+        var name = q.rest.slice(0, n), drink = !!drinks[name];
+        if (!drink) {
+          if (!allowFood) continue;
+          var dish = dishKey({qty:q.qty, unit:q.unit, rest:name});
+          if (!map[dish] && !personal[dish]) continue;
+        }
+        reached[end] = {previous:i, start:start, drink:drink};
+      }
+    }
+    if (!reached[s.length]) return;
+    for (var at = s.length; at; at = reached[at].previous) parts.unshift(s.slice(reached[at].start, at));
+    if (parts.length > 1) return parts;
+  }
+
+  function drinkUnit(unit) {
+    return /^(?:瓶|罐|听|bottle|can|cup)/.test(unit);
+  }
+
   // A piece and a platter have different prices, even when both are called "wings".
   function dishKey(q) {
     var wings = /^(?:炸?鸡翅|(?:fried)?(?:chicken)?wing)$/.test(q.rest);
+    // Pack counts that match the menu were already recognized as part of
+    // the full name. A mismatched piece count must not turn into orders.
+    if (q.qty && !/^(?:份|order)/.test(q.unit) && /^(?:蒸虾|[蒸水煎]饺|steamedshrimp|(?:steamed|fried)dumpling)$/.test(q.rest)) return '';
     if (/^(?:只|piece)/.test(q.unit)) return wings ? '炸鸡翅每只' : '';
     // “Five chicken wings” counts individual wings; “five orders of chicken
     // wings” counts platters. An unqualified name still needs clarification.
@@ -151,16 +284,27 @@
     return {op:op, target:target, id:id, opt:opt, qty:qty, zh:'', en:''};
   }
 
-  function change(s, map, lines) {
+  function change(s, map, lines, personal, dictionary) {
     var size = /(?:换成?|改成?|变成?|to)([大小])的?$/.exec(s);
     var remove = /^(?:取消|去掉|删除|删掉|cancel|remove)|(?:取消|去掉|删掉|不要了)$/.exec(s);
     if (!size && !remove) return;
     var subject = s.replace(size ? size[0] : remove[0], '')
       .replace(/^(?:把|刚才|那个|那份|change|the)+/, '').replace(/(?:的那份|的那个|那份|的这份)$/, '');
-    var q = quantity(subject), matches = map[dishKey(q)] || [], targets = [];
+    var q = map[subject] || personal[subject] ? {qty:0, rest:subject, unit:''} : quantity(subject);
+    // A corrected name must refer to the same dish when it is cancelled.
+    var dish = dishKey(q), alias = personal[dish];
+    if (alias !== undefined) dictionary.matched = true;
+    if (alias === false) return;
+    var matches = alias ? [alias] : map[dish] || [], targets = [];
+    // “Cancel ten dumplings” removes one ten-piece pack, even when the
+    // original ticket merged multiple packs into the same line.
+    if (!q.qty && /[\d八十]/.test(subject) && matches.some(function (m) {
+      return /^(Steamed Shrimp|(?:Steamed|Fried) Dumplings) \(\d+\)$/.test(m.item.en);
+    })) q.qty = 1;
     if (!q.rest || q.qty < 0 || q.qty > 99 || (!q.qty && q.rest !== subject)) return;
     lines.forEach(function (line, i) {
       var byName = matches.some(function (m) {
+        if (drinkUnit(q.unit) && !/^drink:/.test(m.id)) return false;
         return m.item.en === line.en && m.item.zh === line.zh && (m.opt < 0 || m.item.o[m.opt].l === line.opt);
       });
       var byNote = notes.some(function (note) {
@@ -184,6 +328,7 @@
 
   function parse(menu, lines, text, dictionary) {
     var map = catalog(menu), actions = [], unmatched = [], pending, last, editing = false;
+    var pendingDrink, lastDrink;
     var updatingNote = false, conflict = false;
     var personal = Object.create(null);
     // Only exact dish names can be substituted. Let the same parser handle
@@ -206,20 +351,29 @@
     });
     function unknown(raw) {
       unmatched.push(raw);
-      pending = last = null;
+      pending = last = pendingDrink = lastDrink = null;
+    }
+    function onlyTargetInDraft(drink) {
+      var target = -1;
+      for (var i = 0; i < lines.length; i++) {
+        if (!!(drinkId(lines[i].zh) || drinkId(lines[i].en)) !== drink) continue;
+        if (target !== -1) return -1;
+        target = i;
+      }
+      return target;
     }
     function clause(raw) {
       raw = raw.trim();
       if (!raw) return;
       if (/[-−.]\s*\d|\d\s+\d/.test(raw)) return unknown(raw);
-      var s = key(raw.replace(/^(?:请|帮我|我要|给我|来|加(?!辣)|再来|再加|再要|please\s+|add\s+|i'd like\s+)+/i, '')
+      var s = key(raw.replace(/^(?:请|帮我|我要|给我|来|加(?!辣|拿大)|再来|再加|再要|please\s+|add\s+|i'd like\s+)+/i, '')
         .replace(/^an?\s+/i, 'one ')
         .replace(/(?:\s+please|谢谢|吧)$/i, ''));
       if (/(?:取消|删除|去掉|删掉|不要了|换成?|改成?|cancel|remove|change)/.test(s)) editing = true;
-      var edit = change(s, map, lines);
+      var edit = change(s, map, lines, personal, dictionary);
       if (edit) {
         actions.push(edit);
-        pending = last = null;
+        pending = last = pendingDrink = lastDrink = null;
         return;
       }
       if (editing && !/^(?:再来|再加|再要|add\s+)/i.test(raw)) return unknown(raw);
@@ -237,26 +391,51 @@
       var q = quantity(s.replace(/^(?:其中|另外|另)/, ''));
       if (map[s] || personal[s]) q = {rest:s, qty:0, unit:''}; // 四季、三样 are dish names.
       if (q.qty < 0 || q.qty > 99 || (!q.qty && q.rest !== s)) return unknown(raw);
-      var a;
+      var a, iceNotes = found.filter(function (note) { return note[4] === 'drink'; });
+      var ice = iceNotes.length > 0;
+      var foodNotes = ice ? found.filter(function (note) { return note[4] !== 'drink'; }) : found;
       if (q.rest) {
         var dish = dishKey(q), alias = personal[dish];
         if (alias === false) { dictionary.matched = true; return unknown(raw); }
         if (alias) dictionary.matched = true;
         var choices = alias ? [alias] : (map[dish] || []), first = choices[0];
+        if (!first && !found.length) {
+          var parts = joinedDrinks(s, map, personal);
+          if (parts) return parts.forEach(clause);
+        }
         if (!first || choices.some(function (c) {
           return c.opt !== first.opt || c.item.en !== first.item.en || c.item.zh !== first.item.zh ||
             (c.item !== first.item && JSON.stringify(c.item.o) !== JSON.stringify(first.item.o));
         })) return unknown(raw);
         a = action('add', -1, first.id, first.opt, q.qty || 1);
+        if (/^drink:/.test(first.id)) {
+          // A trailing kitchen instruction can skip a drink if its food
+          // target is unique. Ice instructions belong only to the drink.
+          var food = actions.filter(function (row) { return row.op === 'add' && !/^drink:/.test(row.id); });
+          pending = null;
+          last = food.length === 1 && !unmatched.length ? food[0] : null;
+          if (foodNotes.length && !last) return unknown(raw);
+          if ((foodNotes.length && !appendNotes(last, foodNotes)) || !appendNotes(a, iceNotes)) conflict = true;
+          actions.push(a);
+          lastDrink = a;
+          pendingDrink = ice ? null : a;
+          return;
+        }
+        if (ice || drinkUnit(q.unit)) return unknown(raw);
+        pendingDrink = lastDrink = null;
         actions.push(a);
         pending = found.length ? null : a;
       } else {
         // “Two large beef fried rice, one no scallions, one less oil.”
-        a = q.qty ? pending : last;
-        if (!a && !q.qty && !actions.length && !unmatched.length && lines.length === 1 &&
+        if (ice && foodNotes.length) return unknown(raw);
+        a = ice ? (q.qty ? pendingDrink : lastDrink) : (q.qty ? pending : last);
+        if (drinkUnit(q.unit) && !ice) return unknown(raw);
+        if (!a && !q.qty && !actions.length && !unmatched.length &&
             found.length && found.every(function (note) { return note[3]; })) {
+          var target = onlyTargetInDraft(ice);
+          if (target < 0) return unknown(raw);
           updatingNote = true;
-          a = noteUpdate(lines[0]);
+          a = noteUpdate(lines[target], target);
           actions.push(a);
         }
         if (!a || !found.length || q.qty > a.qty) return unknown(raw);
@@ -264,14 +443,16 @@
           a.qty -= q.qty;
           a = action('add', -1, a.id, a.opt, q.qty);
           actions.push(a);
-        } else if (a === pending) {
+        } else if (a === pending || a === pendingDrink) {
           actions.splice(actions.indexOf(a), 1);
           actions.push(a);
-          pending = null;
+          if (ice) pendingDrink = null;
+          else pending = null;
         }
       }
       if (!appendNotes(a, found)) conflict = true;
-      last = a;
+      if (ice) lastDrink = a;
+      else last = a;
     }
     // A value meal can include several commas in its printed name.
     var spoken = fries(text)
@@ -280,9 +461,13 @@
     var full = key(spoken);
     if (map[full] || map[quantity(full).rest]) clause(spoken);
     else if (unclearScope.test(full)) unknown(text);
-    else spoken.replace(/(sweet|hot|rice|jack)\s+and\s+(sour|spicy|gravy|jill)/gi, '$1 & $2')
+    else spoken.replace(/(sweet|hot|rice|jack|chicken|shrimp)\s+and\s+(sour|spicy|gravy|jill|broccoli)/gi, '$1 & $2')
         .replace(/\bsalt\s+and\s+pepper\b/gi, 'salt & pepper')
-        .replace(/([饭面汤卷翅鸡虾牛葱油辣盐精条椒酱放]|salt|pepper|ketchup)\s*(?=(?:其中|另外|另)?(?:\d+|[一两二三四五六七八九十]+)[个份只碗])/gi, '$1，')
+        .replace(/([饭面汤卷翅鸡虾牛葱油辣盐精条椒酱放乐碧浪水事茶治盒餐饺只个冰]|[a-z])\s*(?=(?:其中|另外|另)?(?:\d+|[一两二三四五六七八九十]+)[个份只碗杯罐听瓶])/gi,
+          function (match, end, at, input) {
+            return /蒸虾$|[水蒸煎]饺$|儿童餐$/.test(input.slice(0, at + 1)) &&
+              /^(?:\d+|[一两二三四五六七八九十]+)[只个]/.test(input.slice(at + match.length)) ? match : end + '，';
+          })
         .replace(/薯条\s*(?=(?:[大小]份?)?(?:芝士)?薯条)/g, '薯条，')
         .replace(/(再来|再加|再要|还有|然后)/g, '，$1').replace(/(还有|然后)/g, '')
         .split(/[，,、。；;！!？?\n]+|\band\b|和/gi).forEach(clause);
@@ -292,7 +477,7 @@
     return {text:text, actions:actions, unmatched:unmatched};
   }
 
-  var api = {parse:parse, fries:fries};
+  var api = {parse:parse, fries:fries, drinkId:drinkId, hasDrinkPart:hasDrinkPart};
   if (typeof module === 'object' && module.exports) module.exports = api;
   else window.WcwLocal = api;
 })();

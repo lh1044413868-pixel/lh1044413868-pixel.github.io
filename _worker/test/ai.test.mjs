@@ -43,6 +43,89 @@ test('only the quoted plain-fries shorthand resolves a platter side', async t =>
   assert.deepEqual(result.actions.map(a => a.opt), [2,-1]);
 });
 
+test('cheese fries are a single kids side, including the store shorthand', async t => {
+  const actions = [add('kids:0','配七 five',0), add('kids:1','with cheese fries',1), add('kids:2','配薯条',2)];
+  mockProvider(t, '儿童餐鸡翅配七 five，kids nuggets with cheese fries，儿童餐炸带子配薯条', actions);
+  const result = await understand({key:'mock',menu,audio});
+  assert.deepEqual(result.actions.map(a=>[a.id,a.opt]), [['kids:0',2],['kids:1',2],['kids:2',0]]);
+  assert.deepEqual(result.unmatched, []);
+  assert.equal(order.apply(menu,[],result.actions).lines.length,3);
+});
+
+test('a partial fries quote or an unspecified side cannot silently choose plain fries', async t => {
+  mockProvider(t, 'Kids nuggets with cheese fries and a kids chicken wings meal',
+    [add('kids:1','fries',0), add('kids:0','',0)]);
+  const result = await understand({key:'mock',menu,audio});
+  assert.deepEqual(result.actions.map(a=>a.opt),[-1,-1]);
+  assert.throws(()=>order.apply(menu,[],result.actions),/规格/);
+});
+
+test('special boxes, regular combos, and shrimp lunch dishes stay distinct', async t => {
+  const text = 'Chicken with broccoli set，芥兰虾特惠餐盒，Chicken Lo Mein Meal Box，芥兰鸡套餐，虾捞面午餐，虾芙蓉蛋午餐';
+  const actions = [add('meal:0',''),add('meal:1',''),add('meal:2',''),add('combo:0','套餐'),
+    add('combo:16',''),add('combo:17','')];
+  mockProvider(t, text, actions);
+  const result = await understand({key:'mock',menu,audio});
+  assert.deepEqual(result.unmatched,[]);
+  assert.deepEqual(result.actions.map(a=>a.id),actions.map(a=>a.id));
+  assert.equal(order.apply(menu,[],result.actions).lines.length,6);
+});
+
+test('a menu ID alone cannot upgrade regular orders to meal boxes or lunch dishes', async t => {
+  mockProvider(t, 'one chicken with broccoli combo, shrimp lo mein and a spring roll',
+    [add('meal:0',''), add('combo:16',''), add('app:0','')]);
+  const result = await understand({key:'mock',menu,audio});
+  assert.deepEqual(result.actions.map(a=>a.id),['app:0']);
+  assert.match(result.unmatched.join(' '),/午餐/);
+  assert.match(result.unmatched.join(' '),/餐盒/);
+});
+
+test('shrimp lunch cannot become chicken lo mein or pork egg foo young', async t => {
+  mockProvider(t, '虾捞面午餐，虾芙蓉蛋午餐', [add('combo:9','午餐',1), add('combo:10','午餐',1)]);
+  const result = await understand({key:'mock',menu,audio});
+  assert.deepEqual(result.actions,[]);
+  assert.ok(result.unmatched.length);
+});
+
+test('appetizer package counts are distinct from order quantities', async t => {
+  const actions = [add('app:19',''),add('app:20',''),add('app:21','')];
+  mockProvider(t,'二十一只蒸虾，十个蒸饺，ten fried dumplings',actions);
+  const result = await understand({key:'mock',menu,audio});
+  assert.deepEqual(result.actions.map(a=>[a.id,a.qty]),[['app:19',1],['app:20',1],['app:21',1]]);
+  assert.deepEqual(result.unmatched,[]);
+  actions[1].qty = 10;
+  const wrong = await understand({key:'mock',menu,text:'一份蒸虾，十个蒸饺，8个煎饺'});
+  assert.deepEqual(wrong.actions,[]);
+  assert.ok(wrong.unmatched.length);
+});
+
+test('水饺 keeps its original eight-piece default and a ten-piece pack is one order', async t => {
+  const actions = [add('app:20','')];
+  mockProvider(t,'十个水饺',actions);
+  const ten = await understand({key:'mock',menu,audio});
+  assert.deepEqual(ten.actions.map(a=>[a.id,a.qty]),[['app:20',1]]);
+  actions[0].qty = 2;
+  const two = await understand({key:'mock',menu,text:'两份十个水饺'});
+  assert.deepEqual(two.actions.map(a=>[a.id,a.qty]),[['app:20',2]]);
+  actions[0] = add('app:17','');
+  const regular = await understand({key:'mock',menu,text:'一份水饺'});
+  assert.deepEqual(regular.actions.map(a=>[a.id,a.qty]),[['app:17',1]]);
+  actions[0].qty = 9;
+  const nine = await understand({key:'mock',menu,text:'九个水饺'});
+  assert.deepEqual(nine.actions,[]);
+  assert.ok(nine.unmatched.length);
+});
+
+test('different pack numbers in the same sentence do not authorize swapped items', async t => {
+  const actions = [add('app:17',''), add('app:21',''), add('app:19','')];
+  mockProvider(t,'八个蒸饺，十个煎饺，再来21只蒸虾',actions);
+  const right = await understand({key:'mock',menu,audio});
+  assert.deepEqual(right.actions.map(a=>a.id),['app:17','app:21','app:19']);
+  const swapped = await understand({key:'mock',menu,text:'十个蒸饺，八个煎饺，23只蒸虾'});
+  assert.deepEqual(swapped.actions,[]);
+  assert.ok(swapped.unmatched.length);
+});
+
 test('unrelated quantities do not trigger shorthand instructions', async t => {
   const calls = mockProvider(t, 'Five spring rolls', [{...add('app:0',''),qty:5}]);
   const result = await understand({key:'mock', menu, audio});
@@ -81,6 +164,56 @@ const three = {zh:'盐、胡椒、番茄酱', en:'Salt, Pepper, Ketchup'};
 const wing = {...add('wings:0','',0), qty:5};
 const current = order.apply(menu, [], [{...wing, zh:'不要葱', en:'No Scallions'}]).lines;
 const change = {op:'update',target:0,id:'',opt:-1,spoken:'',qty:0};
+
+test('drink quantities and ice instructions stay separate from wing seasonings', async t => {
+  const calls = mockProvider(t, '五只鸡翅加盐胡椒番茄酱，two cokes，一杯蓝色柠檬水少冰',
+    [{...wing,...three},{...add('drink:0',''),qty:2},{...add('drink:8',''),zh:'少冰',en:'Less ice'}]);
+  const result = await understand({key:'mock',menu,audio});
+  assert.doesNotMatch(calls[1].instructions,/不在菜单（例如可乐）/);
+  assert.match(calls[1].instructions,/two Cokes/);
+  assert.deepEqual(result.actions.map(a=>[a.id,a.qty,a.en]),[
+    ['wings:0',5,three.en],['drink:0',2,''],['drink:8',1,'Less ice']
+  ]);
+  assert.deepEqual(result.unmatched,[]);
+});
+
+test('a misplaced kitchen note is flagged and never applied to soda', async t => {
+  const calls = mockProvider(t, '五只鸡翅，一杯可乐，salt pepper ketchup', [wing,{...add('drink:0',''),...three}]);
+  const result = await understand({key:'mock',menu,audio});
+  assert.deepEqual(result.actions.map(a=>[a.id,a.zh,a.en]),[['wings:0','',''],['drink:0','','']]);
+  assert.match(result.unmatched[0], /调料/);
+  const lines = order.apply(menu,[],[result.actions[1]]).lines;
+  const bare = await understand({key:'mock',menu,lines,text:'番茄酱'});
+  assert.deepEqual(bare.actions,[]);
+  assert.ok(bare.unmatched.length);
+  assert.equal(calls.length,2);
+});
+
+test('a guessed lemonade color cannot silently replace a dish already ordered', async t => {
+  const actions = [add('drink:7','')];
+  mockProvider(t,'one lemonade',actions);
+  const ambiguous = await understand({key:'mock',menu,audio});
+  assert.deepEqual(ambiguous.actions,[]);
+  assert.match(ambiguous.unmatched[0],/颜色/);
+  actions.push({...change,op:'remove',zh:'',en:''});
+  const replacement = await understand({key:'mock',menu,lines:current,text:'把鸡翅换成蓝色柠檬水'});
+  assert.deepEqual(replacement.actions,[]);
+  assert.ok(replacement.unmatched.length);
+});
+
+test('unsupported cola variants and undecided flavors are not regular drinks', async t => {
+  const actions = [add('drink:0','')];
+  mockProvider(t,'一瓶零度可乐',actions);
+  for (const text of ['一瓶零度可乐','one Diet Coke','a Coke Zero']) {
+    const result = await understand({key:'mock',menu,text});
+    assert.deepEqual(result.actions,[]);
+    assert.ok(result.unmatched.length);
+  }
+  actions[0] = add('drink:7','');
+  const choice = await understand({key:'mock',menu,text:'pink or blue lemonade'});
+  assert.deepEqual(choice.actions,[]);
+  assert.match(choice.unmatched[0],/颜色/);
+});
 
 test('seasonings stay on the five wings without changing quantity or price', async t => {
   const calls = mockProvider(t, '五只炸鸡翅 salt pepper ketchup', [{...wing,...three}]);

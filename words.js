@@ -4,8 +4,18 @@
   var storageKey = 'wcw-words-v1';
   var digits = '零一二三四五六七八九';
   var english = 'zero one two three four five six seven eight nine ten eleven twelve'.split(' ');
+  var parser = typeof module === 'object' && module.exports ? require('./local-order.js') : window.WcwLocal;
+  var chineseCount = '[一二三四五六七八九两]?十[一二三四五六七八九]?|[一二三四五六七八九两]';
+  var englishCount = english.join('|') + '|an?';
+  var spokenNumber = new RegExp('\\b(?:' + english.join('|') +
+    '|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)\\b', 'i');
+  var genericDrink = /^(?:饮料|汽水|柠檬水|drinks?|softdrinks?|sodas?|lemonades?)$/;
+  var countPrefix = new RegExp('^(\\d+|' + chineseCount + '|(?:' + englishCount + ')\\b)\\s*' +
+    '(?:[份个碗杯听]|[瓶罐](?!装)|(?:bottles?|cans?|cups?)(?:\\s+of)?\\b|orders?\\s+of\\b|(?=[大小]|[瓶罐]装))\\s*' +
+    '|^(\\d+|' + englishCount + ')\\s+', 'i');
   function key(value) { return value.toLowerCase().replace(/[\s'-]/g, ''); }
   function quantity(s) {
+    if (/^an?$/i.test(s)) return 1;
     var i = english.indexOf(s.toLowerCase());
     if (i >= 0) return i;
     if (/^\d+$/.test(s)) return Number(s);
@@ -18,30 +28,37 @@
     if (/^[零一二两三四五六七八九十]|[盐醬酱]|胡椒|卡真|卡津|茄汁|番茄|蕃茄|西红柿|salt|pepper|ketch(?:u|a)p|catsup|cajun/i.test(key(value))) return false;
     if (value.length > 24 || key(value).length < 2 || value.split(/\s+/).length > 3) return false;
     if (value.replace(/[^\u3400-\u9fff]/g, '').length > 8) return false;
+    // Reject units and joined orders on both the device and the Worker.
+    // A complete drink (e.g. Pepsi Cola) may itself contain another drink name.
+    if (/[瓶罐听杯]|[少多去免无要]冰|[零一二两三四五六七八九十]$|^an?(?:\s|$)|\b(?:bottles?|bottled|cans?|canned|cups?|of|plus|or)\b/i.test(value)) return false;
+    if (genericDrink.test(key(value))) return false;
+    if (parser.hasDrinkPart(value) && !parser.drinkId(value)) return false;
     // Reject contact details, spoken numbers, instructions, sides and customizations.
     if (/(?:电话|手机|地址|姓名|名字|密码|客人|先生|小姐|女士|我叫|取餐|取货|自取|外送|[给送留]|\b(?:phone|address|name|email|customer|call|delivery|passcode|for|pickup|at|from|to)\b)/i.test(value)) return false;
-    if (/(?:不要|不放|少放|不辣|少油|少盐|免葱|免辣|不加|另放|多放|去掉|少辣|特辣|微辣|过敏|忌口|另外|备注|取消|删除|换成|改成|再来|再要|然后|还有|一共|[只杯份碗配和带搭跟加]|[零一二三四五六七八九十两]{2})/.test(value)) return false;
-    return !/\b(?:orders?|pieces?|and|with|without|extra|less|mild|no|not|light|side|plain|please|cancel|remove|change|allergy|allergic|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/i.test(value);
+    if (/(?:不要|不放|少放|不辣|少油|少盐|免葱|免辣|不加|另放|多放|去掉|少辣|特辣|微辣|过敏|忌口|另外|备注|取消|删除|换成|改成|再来|再要|然后|还有|一共|[只份碗配和带搭跟加]|[零一二三四五六七八九十两]{2})/.test(value)) return false;
+    return !spokenNumber.test(value) && !/\b(?:orders?|pieces?|and|with|without|extra|less|mild|no|not|light|side|plain|please|cancel|remove|change|allergy|allergic)\b/i.test(value);
   }
 
   function extract(text) {
     if (typeof text !== 'string' || /[\r\n]/.test(text)) return null;
     var value = text.trim().replace(/[。！.!]+$/, '').trim();
-    value = value.replace(/^(?:请|帮我|给我|我要|再来|再加|再要|还有|然后|来|加(?=一份)|please\s+|add\s+|i(?:'|’)d like\s+)+/i, '').trim();
+    value = value.replace(/^(?:请|帮我|给我|我要|再来|再加|再要|还有|然后|来|加(?=\s*[\d一二两三四五六七八九十]+\s*[份个碗杯听瓶罐])|please\s+|add\s+|i(?:'|’)d like\s+)+/i, '').trim();
     var n = 1, size = '';
-    var count = /^(\d+|[一二三四五六七八九两]?十[一二三四五六七八九]?|[一二三四五六七八九两])\s*(?:份|个|碗|杯|(?=[大小]))\s*|^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d+)\s+(?:orders?\s+of\s+)?/i.exec(value);
+    var count = countPrefix.exec(value);
     if (count) {
       n = quantity(count[1] || count[2]);
       if (n < 1 || n > 99) return null;
       value = value.slice(count[0].length).trim();
-    } else value = value.replace(/^an?\s+/i, '');
+    }
     var spec = /^(大|小)(?:份|碗|号|的)?\s*|^(large|small|pint|quart)\s+|\s*(大|小)(?:份|碗|号|的)$|\s+(large|small|pint|quart)$/i.exec(value);
     if (spec) {
       size = /^(?:大|large|quart)/i.test(spec[0].trim()) ? '大' : '小';
       value = value.replace(spec[0], '').trim();
     }
     value = value.replace(/\s+/g, ' ').replace(/(?:谢谢|\s+please)$/i,'').trim();
-    if (/^[零一二两三四五六七八九十]/.test(value) || !safe(value)) return null;
+    // 水 can anchor a list, and “two lemonades” can still be corrected for
+    // this order. Neither can be saved as a new name.
+    if (!parser.drinkId(value) && !genericDrink.test(key(value)) && !safe(value)) return null;
     return {alias:value, qty:n, size:size};
   }
 
@@ -87,7 +104,7 @@
       return write(list().filter(function (r) { return key(r.alias) !== key(alias); }));
     }
     function learnable(alias, corrected) {
-      return safe(alias) && local.fries(alias) === alias && !/^(?:芝士)?薯条$/.test(key(alias)) && (corrected || !official[key(alias)]);
+      return safe(alias) && local.fries(alias) === alias && (corrected || (!official[key(alias)] && !local.drinkId(alias)));
     }
     // For a list, associate a correction with a short phrase only when the
     // other dishes anchor its position. Split portions, sides and edits opt out.
@@ -102,7 +119,7 @@
         seen[key(part.alias)] = true;
         var dish = items[a.id];
         if (!dish) return [];
-        if (key(dish.zh) !== key(part.alias) && key(dish.en) !== key(part.alias)) uncertain++;
+        if (key(dish.zh) !== key(part.alias) && key(dish.en) !== key(part.alias) && local.drinkId(part.alias) !== a.id) uncertain++;
         result.push(part);
       }
       return uncertain <= 1 ? result : [];

@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import local from '../../local-order.js';
 import order from '../../order-engine.js';
 import words from '../../words.js';
+import sync from '../../word-sync.js';
+import { prepareWords, syncWords } from '../words.mjs';
 
 const html = readFileSync(new URL('../../index.html', import.meta.url), 'utf8');
 const menu = JSON.parse(html.match(/<script id="menu"[^>]*>([\s\S]+?)<\/script>/)[1]);
+const dishIds = new Set(menu.flatMap(c => c.items.map((_, i) => c.id + ':' + i)));
 
 function device() {
   const data = new Map();
@@ -15,7 +19,7 @@ function device() {
     setItem: (key, value) => data.set(key, String(value)),
     removeItem: key => data.delete(key)
   };
-  return { open: () => words.create(menu, local, storage), saved: () => [...data.values()].join('') };
+  return { storage, open: () => words.create(menu, local, storage), saved: () => [...data.values()].join('') };
 }
 
 function choices(proposal) {
@@ -147,4 +151,104 @@ test('personal data and entire utterances are not retained as aliases', () => {
     assert.ok(!d.saved().includes(text));
   }
   assert.equal(book.list().length, 0);
+});
+
+test('drink corrections reuse just the short alias with the new spoken amount', () => {
+  const d = device(), book = d.open();
+  const phrase = '请给我两听酷可', part = book.extract(phrase);
+  assert.deepEqual(part, {alias:'酷可', qty:2, size:''});
+  const correction = book.action(part, 'drink:0');
+  assert.equal(correction.opt, 0);
+  assert.equal(correction.qty, 2);
+  assert.deepEqual(book.list(), []); // Selecting a drink alone has no side effects.
+  assert.equal(book.learn(part.alias, correction.id, true), true);
+  assert.ok(!d.saved().includes(phrase));
+  const next = d.open();
+  for (const [text, qty] of [
+    ['一瓶酷可',1], ['两听酷可',2], ['3罐酷可',3], ['来十二杯酷可',12],
+    ['a bottle of 酷可',1], ['two cans of 酷可',2], ['three cups 酷可',3],
+    ['four 瓶酷可',4], ['五 bottles of 酷可',5], ['十二罐酷可',12]
+  ]) {
+    assert.deepEqual(next.extract(text), {alias:'酷可', qty, size:''}, text);
+    assert.deepEqual(choices(next.resolve(text, [])), [['drink:0', qty, 0]], text);
+  }
+  assert.deepEqual(choices(next.resolve('一份大七five，三罐酷可', [])), [['app:8', 1, 1], ['drink:0', 3, 0]]);
+});
+
+test('menu drinks anchor a list without teaching their official names or abbreviations', () => {
+  const book = device().open(), drinks = menu.find(c => c.id === 'drink').items;
+  assert.equal(drinks.length, 11);
+  drinks.forEach(({zh,en}, i) => {
+    for (const text of [zh, en]) {
+      const actions = [book.action({qty:1}, 'fr:2'), book.action({qty:2}, 'drink:' + i)];
+      const parts = book.parts('一份叉休凡，两杯' + text, actions);
+      assert.deepEqual(parts.map(p => [p.alias,p.qty]), [['叉休凡',1],[text,2]], text);
+      assert.equal(book.learnable(text, false), false, text);
+    }
+  });
+  const rows = [book.action({qty:1}, 'fr:2'), book.action({qty:2}, 'drink:0')];
+  assert.equal(book.parts('一份叉休凡，two Cokes', rows).length, 2);
+  assert.deepEqual(book.parts('一份叉休凡，two Sprites', rows), []);
+  assert.deepEqual(book.parts('一份叉休凡，两瓶酷可', rows), []);
+  assert.equal(book.learnable('Cokes', false), false);
+});
+
+test('an unspecified drink can be selected this time without assigning a permanent flavor', () => {
+  const book = device().open();
+  for (const text of ['两杯柠檬水', 'two lemonades', '两罐汽水', 'two soft drinks']) {
+    const part = book.extract(text);
+    assert.equal(book.action(part, 'drink:8').qty, 2, text);
+    assert.equal(book.learnable(part.alias, true), false, text);
+    assert.equal(book.learn(part.alias, 'drink:8', true), false, text);
+    assert.equal(book.resolve(text, []), null, text);
+  }
+});
+
+test('the register and Worker reject units, drink instructions and joined orders as aliases', async () => {
+  const book = device().open();
+  for (const alias of [
+    '酷可两瓶', '瓶酷可', '一听酷可', '罐酷可', '酷可杯', 'two 酷可', 'thirteen Kook',
+    'a Kook', 'a bottle of Kook', 'can Kook', 'cups of Kook', 'Kook cans', 'Kook plus rice',
+    '酷可少冰', '酷可去冰', '饮料', '柠檬水', 'lemonade', 'soda', '春卷可乐', '雪碧薯条',
+    '鸡翅可乐虾卷', '可乐雪碧', 'Coke fries', 'wings Pepsi', 'wings Sprite rice', '水饺百事'
+  ]) {
+    assert.equal(book.learn(alias, 'drink:0', true), false, alias);
+    const change = {op:'correct', alias, id:'drink:0', base:0};
+    await assert.rejects(prepareWords({changes:[change]}, dishIds, s => s), /invalid/, alias);
+  }
+  for (const text of ['一瓶可乐一份春卷', '两听雪碧鸡翅', 'one Coke fries', '零瓶酷可', '100 cans of Kook']) {
+    assert.equal(book.extract(text), null, text);
+  }
+  assert.equal(book.extract('一份水饺').alias, '水饺');
+  assert.deepEqual(book.list(), []);
+});
+
+test('one correction overrides a known drink on another register until it is forgotten', async t => {
+  // Exercise both sides of the sync boundary with an in-memory vocabulary.
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('CREATE TABLE vocabulary (fingerprint TEXT PRIMARY KEY, version INTEGER UNIQUE, alias TEXT, id TEXT, ready INTEGER)');
+  const sql = {exec(query, ...args) {
+    const rows = db.prepare(query).all(...args);
+    return {one: () => rows[0], toArray: () => rows};
+  }};
+  const first = device(), book = first.open(), tablet = device().open();
+  const requests = [];
+  const register = sync.create(book, first.storage, (body, done) => requests.push({body, done}), () => {}, words);
+  t.after(register.stop);
+  async function transfer() {
+    const {body, done} = requests.shift();
+    const changes = await prepareWords(body, dishIds, s => s);
+    done(null, syncWords(sql, changes, dishIds));
+    tablet.replace(syncWords(sql, [], dishIds).rows);
+  }
+  const part = book.extract('两罐可乐');
+  assert.deepEqual(choices(local.parse(menu, [], '两罐可乐')), [['drink:0',2,0]]);
+  register.learn([{...part, id:'drink:5', corrected:true}]);
+  assert.deepEqual(requests[0].body, {changes:[{op:'correct', alias:'可乐', id:'drink:5', base:0}]});
+  await transfer();
+  assert.deepEqual(choices(tablet.resolve('三瓶可乐', [])), [['drink:5',3,0]]);
+  register.forget(part.alias);
+  await transfer();
+  assert.equal(tablet.resolve('一瓶可乐', []), null);
 });
