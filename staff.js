@@ -5,7 +5,7 @@
   var storageKey = 'wcw-session-v1';
   var till, session, expiryTimer, authenticating = false;
   var recording, clock, original, pending, conversation, mode = '';
-  var book, sync, proposal, retryId;
+  var book, names, sync, proposal, retryId;
   var requests = [], history = [], learning = [], dismissed = [];
   var phone = false, lastStop = -Infinity;
   var splitSoda = {}, recoveryOpen = null, playing, hintStep = {};
@@ -99,6 +99,7 @@
     var storage;
     try { storage = window.localStorage; } catch (e) {}
     book = window.WcwWords.create(till.menu, window.WcwLocal, storage);
+    names = window.WcwNames && window.WcwNames.create(till.menu, book);
     session = verified;
     sync = window.WcwSync.create(book, storage, function (data, done) {
       if (verified !== session) return;
@@ -389,6 +390,14 @@
       return;
     }
     var local = ref || learned || window.WcwLocal.parse(till.menu, ctx.lines, clean);
+    if (names && !ref && !learned && !local.actions.length && local.unmatched.length === 1) {
+      var match = names.parse(clean, ctx.nameStart);
+      if (match) {
+        if (part && part.multi) match.actions.forEach(function (a) { delete a.phrase; });
+        done(null, match);
+        return;
+      }
+    }
     function prepare(data, preferred) {
       if (!data || !Array.isArray(data.actions) || !Array.isArray(data.unmatched)) {
         done('ai_invalid');
@@ -398,6 +407,9 @@
       // quantity. Model output is always scoped to validated plan actions.
       delete data.recount;
       delete data.soda;
+      delete data.nameChoices;
+      delete data.nameMatch;
+      delete data.joinedKey;
       data.actions.forEach(function (a) { delete a.wingPack; });
       if (ctx.blocked && data.actions.some(function (a) {
         return a.op !== 'add' && !dialogue.namesTarget(input, ctx.lines[a.target]);
@@ -433,7 +445,7 @@
   }
   function phoneHint() {
     return phone ? '短录音可提示说话人，长录音请核对复述' : mode === 'recording' ?
-      '停顿会继续录 · 说完点停止' : '每次最长 5 分钟，停止后整段识别';
+      '中途停顿会继续录 · 说完点停止' : '整段录音 · 最长 5 分钟 · 支持简称';
   }
   $('phoneMode').onclick = function () {
     if (!conversation) return;
@@ -457,7 +469,7 @@
     hide($('safariCopy'), !safari);
     hide($('clipImport'), !reason || !!retryId);
     if (!reason) return;
-    $('openSafari').href = 'https://lh1044413868-pixel.github.io/?ipad=13';
+    $('openSafari').href = 'https://lh1044413868-pixel.github.io/?ipad=14';
     $('micReason').textContent = reason === 'script' ? '录音组件未加载，处理完当前订单后请刷新。' :
       reason === 'insecure' ? '需要通过 HTTPS 打开网站才能使用麦克风。' :
       safari ? (home ? '旧图标无法录音。请用 Safari 打开下方网址，点「分享」再选「添加到主屏幕」。' :
@@ -794,7 +806,14 @@
       learn:!!part && book.learnable(part.alias, true)
     }, function (choice) {
       panel('voiceMain');
-      var a = book.action(part || {qty:1, size:''}, choice.id);
+      var a;
+      if (unknown && unknown.choices) {
+        a = names.choice(unknown.choices,choice.id);
+        if (!a) {
+          notice('份数或大小与这道菜不符，请核对后重新选择。', true);
+          return;
+        }
+      } else a = book.action(part || {qty:1, size:''}, choice.id);
       var droppedNote = false;
       if (action) {
         if (action.id === 'wings:0' && /^platter:/.test(choice.id) ||
@@ -1102,7 +1121,9 @@
   function showUnclear(parent, part, waiting) {
     var row = entry(parent, 'div', '', 'unknown-line');
     var words = entry(row, 'div', '');
-    if (part.role !== 'background') entry(words, 'strong', '未计入');
+    var choices = part.choices;
+    if (part.role !== 'background') entry(words, 'strong', choices ?
+      (choices.ids.length > 1 ? '请选择菜品' : '是这道菜吗？') : '未计入');
     entry(words, 'div', part.text);
     var kind = part.role === 'background' ? '' : window.WcwDialogue.suggestion(part.text);
     function resolve(actions) {
@@ -1118,9 +1139,44 @@
     if (part.role !== 'background') {
       button(row, '口误', function () { resolve([]); }).setAttribute('aria-label', '口误，不计入这句');
     }
-    if (!kind) return;
+    if (!kind && !choices) return;
     row.className += ' with-hints';
     var hints = entry(row, 'div', '', 'hint-options');
+    if (choices) {
+      row.className += ' name-question';
+      hints.className += ' name-options' + (choices.ids.length === 3 ? ' three-names' : '');
+      var ids = choices.ids;
+      function renderNames(all) {
+        hints.textContent = '';
+        ids.slice(0, all ? ids.length : 4).forEach(function (id) {
+          var dish = book.item(id), a = names.choice(choices, id);
+          if (!a) return;
+          var label = dish.zh, group = id.split(':')[0];
+          if (group === 'combo' && !/午餐$/.test(label)) label += ' · 套餐/午餐';
+          if (group === 'platter') label += '拼盘';
+          if (group === 'chef') label += ' · 精选';
+          if (group === 'app' && label === '鸡串') label += ' · 单点';
+          if (choices.size) label += ' · ' + choices.size;
+          var exists = proposal.actions.some(function (x) { return x.id === id && x.op === 'add'; });
+          var qty = exists ? '再加 ' + a.qty + ' × ' : a.qty === 1 ? '' : a.qty + ' × ';
+          var option = button(hints, '', function () {
+            if (proposal.locked || !conversation || conversation.state().busy) return;
+            resolve([a]);
+          });
+          option.disabled = !!waiting;
+          option.setAttribute('data-candidate-id', id);
+          entry(option, 'b', qty + label);
+          entry(option, 'span', a.opt < 0 ? '选规格' :
+            (a.qty > 1 ? '共 ' : '') + '$' + (a.qty * dish.o[a.opt].p).toFixed(2));
+        });
+        if (ids.length > 4) {
+          var more = button(hints, all ? '收起' : '查看全部 ' + ids.length + ' 项', function () { renderNames(!all); });
+          more.className = 'more-names';
+        }
+      }
+      renderNames(false);
+      return;
+    }
     function add(id, n) { return book.action({qty:n,size:''},id); }
     function fries(id) {
       var a = add(id,1);
@@ -1193,7 +1249,8 @@
       $('reviewInfo').className = errors || choices || (state.error && count) ? 'warn' : '';
       $('reviewInfo').textContent = errors ? '还有 ' + errors + ' 项待核对' : choices ? choices + ' 项需核对复述' :
         state.result ? '小计 $' + state.result.subtotal.toFixed(2) : count ? state.error :
-        now.waiting ? '正在识别…' : mode ? '录音中' : '没有待确认的菜';
+        now.waiting ? '正在识别…' : mode ? '录音中' :
+        unknown.some(function (u) { return u.choices; }) ? '请点选菜品' : '没有待确认的菜';
       hide($('voiceEmpty'), !!(count || history.length || unknown.length || !voice.hidden && !$('voiceInput').hidden));
       hide($('voicePrivacy'), !!(count || history.length || unknown.length));
       if (!waiting) planLearning();

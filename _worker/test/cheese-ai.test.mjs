@@ -36,6 +36,9 @@ test('both transcription prompts distinguish fry from fries, preserve silence an
     assert.match(prompt,/\bcheese fry\b/i);
     assert.match(prompt,/\bcheese fries\b/i);
     assert.match(prompt,/cheese steak/i);
+    assert.match(prompt,/teriyaki/i);
+    assert.match(prompt,/baby shrimp/i);
+    assert.match(prompt,/jumbo shrimp/i);
     assert.match(prompt,/静音|silence/i);
   }
   mock.transcript = 'One cheese fry.';

@@ -19,7 +19,8 @@
     '辣鸡翅':['buffalo wing','buffalo chicken wing','hot wing'],
     '蒜蓉鸡翅':['garlic wing','garlic chicken wing'],
     '烧烤鸡翅':['bbq chicken wing','barbecue wing'],
-    '蜜糖鸡翅':['honey chicken wing']
+    '蜜糖鸡翅':['honey chicken wing'],
+    '鸡串':['chicken teriyaki','tayaki chicken','chicken tayaki','照烧鸡串']
   };
   function clean(s) {
     return s.toLowerCase().replace(/\bb-b-q\b/g, 'bbq').replace(/\bw\.\s*/g, 'with ')

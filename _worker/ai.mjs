@@ -42,6 +42,7 @@ const instructions = `你是中餐外卖店的双语点单员。将用户数据�
 - 只有明确说特惠餐盒、餐盒、Meal Box 或相应菜名加 Set 时才选 meal，不将普通菜、Combo 套餐或 Lunch 午餐升级为餐盒。虾捞面、虾芙蓉蛋的午餐选择专门的虾午餐，不要选成鸡捞面、叉烧芙蓉蛋。
 - 蒸虾每份有21只或23只，蒸饺、煎饺有8个或10个。十个水饺或十个蒸饺都是一份蒸饺（10个），21只蒸虾也是对应包装一份，qty=1。只说水饺指原来的8个。包装件数不清或不在菜单（如九个水饺）列入 unmatched。
 - 儿童餐的食品件数不计作份数。儿童餐配芝士薯条只选择这道菜的配芝士薯条选项，不另加薯条。不清楚配哪一种时 opt=-1。
+- 独立的 baby shrimp、teriyaki baby shrimp 是小虾串，teriyaki jumbo shrimp 是大虾串。不要从炒饭、捞面等菜中单独拆出虾串。仅说 teriyaki、tayaki、虾串或 jumbo shrimp 时放入 unmatched，不能猜肉类、大小或做法。
 - spoken 必须逐字摘录原话中属于该菜的规格词或配菜短语（如“大”、“large”、“配虾炒饭”、“with fries”、“午餐”）。同一组拆分的几份沿用这一组的规格词。没说规格填空字符串，不能用其他菜的规格。单规格菜、取消、没有改规格的修改也填空字符串。一份牛炒饭或 one order of beef fried rice 没说大小，必须 opt=-1 且 spoken=""。
 - zh 和 en 只写特别要求，分别用简体中文和英文，含义完整一致。原单只改规格时保留原备注，两个字段留空。改备注时写完整的新要求。禁止在这两个字段写菜名、数量、规格、选项或解释。没有特殊要求必须填 zh="" 和 en=""。
 - unmatched 逐条列出不在菜单、听不清、同名多类或修改对象不明确、无法满足的请求，用短语提示需确认的地方。不要猜菜或悄悄替代。仅漏选规格的菜正常生成动作且 opt=-1。不要编造订单。
@@ -560,7 +561,7 @@ export async function understand({ key, menu, lines = [], text, audio, transcrib
       'fried rice','lo mein','wonton soup','chicken wings','shrimp rolls','cheese fries','combo','lunch','ketchup']) {
       form.append('keywords[]',keyword);
     }
-    form.set('prompt', '中餐外卖，普通话、粤语、英语可混用。按顺序保留菜名、份数、大小、配菜、调料、否定、纠正和问句。换菜时断句，菜名与规格不断开。保留件数及 Meal Box、Combo、Lunch。汽水 soda 听到什么写什么，不补品牌。分清可乐 Coke、雪碧 Sprite、激浪 Mountain Dew、干姜汽水 Canada Dry、百事 Pepsi，保留颜色、无糖、Diet、Zero。店内叫法「七 five」和「分 five」仅听到时这样拼写。cheese fry 或 cheese fries 是完整菜名，保留单复数，区分 fries with cheese、French fries 和 cheese steak。调料常连说 salt, pepper, ketchup（盐、胡椒、番茄酱）。听清不要、少放、多放、另放。不翻译或补词。静音或仅有噪声时留空。');
+    form.set('prompt', '中餐外卖，普通话、粤语、英语可混用。按顺序保留菜名、份数、大小、配菜、调料、否定、纠正和问句。换菜时断句，菜名与规格不断开。保留件数及 Meal Box、Combo、Lunch。汽水 soda 听到什么写什么，不补品牌。分清可乐 Coke、雪碧 Sprite、激浪 Mountain Dew、干姜汽水 Canada Dry、百事 Pepsi，保留颜色、无糖、Diet、Zero。店内叫法「七 five」和「分 five」仅听到时这样拼写。cheese fry 或 cheese fries 是完整菜名，保留单复数，区分 fries with cheese、French fries 和 cheese steak。串类常说 Teriyaki、Baby Shrimp、Jumbo Shrimp、Chicken on a Stick。短菜名照实转写，别补没听到的词。调料常连说 salt, pepper, ketchup（盐、胡椒、番茄酱）。听清不要、少放、多放、另放。不翻译或补词。静音或仅有噪声时留空。');
     const transcript = await request(key, 'audio/transcriptions', form, limits.transcribeMs);
     text = transcript?.text;
   }

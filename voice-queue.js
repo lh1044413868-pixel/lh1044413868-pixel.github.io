@@ -34,13 +34,22 @@
       view = copy(seed);
       jobs.forEach(function (j) { delete j.record.data; delete j.record.deferred; });
     }
-    function context() {
+    function context(job) {
       var ctx = plan.context(menu, original, view.actions, view.focusKey);
       if (view.sodas.length) {
         ctx.sodas = view.sodas;
         ctx.sodaFocus = view.sodaFocus;
       }
       if (view.blocked) { ctx.blocked = true; ctx.focus = -1; }
+      // Only the immediately preceding unresolved name can be continued.
+      // Carry it through a checkpoint, but never across a different speaker,
+      // a manual tap, or a gap in the recordings.
+      var prev = view.nameStart;
+      if (prev && !job.manual && !job.part.uncertain &&
+          ((!job.part.multi && !prev.multi) || (prev.number === job.number && prev.turn === job.part.turn)) &&
+          prev.role === (job.part.role || '') && omitted[prev.key] !== prev.text) {
+        ctx.nameStart = prev;
+      }
       return ctx;
     }
     function summary(job, result, applied, unmatched) {
@@ -108,6 +117,10 @@
         if (!changed && !distant) last = focusKey = match.key;
       });
       var next = plan.append(menu, original, actions, focusKey, applied, job.id);
+      if (result.joinedKey && view.nameStart && result.joinedKey === view.nameStart.key) {
+        view.unknown = view.unknown.filter(function (u) { return u.key !== result.joinedKey; });
+      }
+      view.nameStart = null;
       // A size/note edit creates a new plan key for the same row. Carry
       // its read-back card across that edit, but never across cancellation.
       applied.forEach(function (a, i) {
@@ -155,8 +168,17 @@
         view.blocked = !view.focusKey && applied.some(function (a) { return a.op === 'remove'; });
       }
       unknown.forEach(function (phrase, i) {
-        view.unknown.push({key:'unknown-' + job.id + '-' + i, text:phrase, role:role,
-          single:!job.part.multi && !job.part.uncertain && !result.actions.length && unknown.length === 1 ? job.text : ''});
+        var u = {key:'unknown-' + job.id + '-' + i, text:phrase, role:role,
+          single:!job.part.multi && !job.part.uncertain && !result.actions.length && unknown.length === 1 ? job.text : ''};
+        if (result.nameChoices) {
+          u.choices = result.nameChoices;
+          u.single = '';
+          if (u.choices.name && !job.part.uncertain) {
+            view.nameStart = {key:u.key, text:phrase, name:u.choices.name, qty:u.choices.qty, size:u.choices.size,
+              role:role || '', number:job.number, turn:job.part.turn, multi:job.part.multi};
+          }
+        }
+        view.unknown.push(u);
       });
       summary(job, result, applied, unknown);
     }
@@ -164,6 +186,9 @@
       // Ordinary additions don't need another paid menu call if an earlier
       // upload is repaired. Never reuse a row index against a different bill.
       var data = job.result;
+      // "Baby shrimp" can inherit a count from an earlier "two teriyaki"
+      // when that recording succeeds on retry. Re-evaluate it locally.
+      if (data && data.nameMatch) return false;
       // A previous failed clip might contain a quantity and ice instructions
       // for what first appeared to be a stand-alone brand.
       if (options.soda && !job.manual && data && (data.soda || data.actions.some(function (a) {
@@ -210,11 +235,12 @@
           // "that one" to an earlier dish across an unheard gap.
           view.blocked = true;
           view.focusKey = view.sodaFocus = null;
+          view.nameStart = null;
           index++;
           continue;
         }
         if (job.uploading) break;
-        var ctx = context();
+        var ctx = context(job);
         var signature = JSON.stringify(ctx);
         if (!job.result || (job.signature !== signature && !independent(job))) {
           requestParse(job, ctx, signature);
@@ -315,6 +341,7 @@
       adopt:function (actions, focus, unknown, repeats, blocked) {
         if (closed || state().busy) return false;
         seed = copy({actions:actions, focusKey:focus, unknown:unknown, repeats:repeats || view.repeats,
+          nameStart:!focus && view.nameStart && unknown.some(function (u) { return u.key === view.nameStart.key; }) ? view.nameStart : null,
           sodas:view.sodas, sodaFocus:focus ? null : view.sodaFocus,
           recent:view.recent, blocked:typeof blocked === 'boolean' ? blocked : view.blocked});
         jobs = [];

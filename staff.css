@@ -275,6 +275,13 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .number-request{order:-3;border:1px solid #e4cda6;background:#fff6e6;color:#6f451a;padding:9px;border-radius:9px}
 .number-request strong,.hint-options strong{width:100%;font-size:15px}
 #unknownList .hint-options button,.number-request button{min-height:44px;padding:5px 9px;margin:4px 4px 0 0;border:1px solid #a2baaa;border-radius:8px;background:white;color:var(--g);font-weight:700;font-size:15px}
+#unknownList .unknown-line.name-question{background:#faf3e6;color:#724715}
+#unknownList .name-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-gap:5px}
+#unknownList .name-options.three-names{grid-template-columns:repeat(3,minmax(0,1fr))}
+#unknownList .name-options button{width:100%;margin:0;white-space:normal;line-height:1.25;padding:6px 4px;overflow-wrap:break-word}
+#unknownList .name-options span{display:block;font-size:13px;font-weight:500;color:#475c4d;margin-top:3px}
+#unknownList .name-options button:only-child,#unknownList .name-options .more-names{grid-column:1 / -1}
+#unknownList .name-options button:active{background:var(--soft)}
 .rv-tools .platter-swap{background:var(--g);color:white;margin-right:5px}
 .background-words{margin-bottom:7px;color:#5a5140;font-size:15px;border-radius:8px;background:#f5f4ed}
 .background-words summary{cursor:pointer;padding:12px 9px;min-height:44px}

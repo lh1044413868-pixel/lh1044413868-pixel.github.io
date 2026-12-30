@@ -48,7 +48,7 @@
   }
   function split(text, turns) {
     var segments = [], multi = turns && turns.length > 1;
-    (turns && turns.length ? turns : [{text:text,role:''}]).forEach(function (turn) {
+    (turns && turns.length ? turns : [{text:text,role:''}]).forEach(function (turn, turnIndex) {
       var raw = turn.text.trim(), role = turn.role;
       if (!raw) return;
       if (role === 'background') {
@@ -69,7 +69,7 @@
           segments.push({text:s, role:role, uncertain:true});
           return;
         }
-        segments.push({text:s, role:role, chatter:chatter.test(s), multi:!!multi});
+        segments.push({text:s, role:role, chatter:chatter.test(s), multi:!!multi, turn:turnIndex});
       });
     });
     return segments;
