@@ -37,7 +37,7 @@
   }
 
   var reference = /(?:把|给)?(?:刚才|刚刚|刚点的|刚才点的)?(?:(?:这|那|上|前|最后)一?[个份道项盘碗杯瓶]|它)菜?|\b(?:(?:to|on|for|from)\s+)?(?:(?:(?:the\s+)?(?:last|previous)|that|this)(?:\s+(?:one|item|dish|order))?|it)\b/g;
-  var remove = /^(?:取消(?:掉)?|不要了?|删掉|删除|去掉|撤掉|拿掉|cancel|remove|delete|takeoff|scratch)$/;
+  var remove = /^(?:取消(?:掉)?|不要了|删掉|删除|去掉|撤掉|拿掉|cancel|remove|delete|takeoff|scratch)$/;
   var sizeStart = /^(?:(?:改|换|变)(?:成|为)?|要|(?:(?:make|change|switch)\s+)?(?:to\s+)?(?:a\s+)?)\s*([大小](?:份|碗|号)?的?|(?:larger?|big(?:ger)?|smaller|small|lg|sm)\b)(?:\s+size\b)?/;
   // Only a closed vocabulary can claim a follow-up. "Pepper steak", named
   // edits and a second dish in the same utterance must pass through intact.
@@ -45,30 +45,63 @@
   var enWords = /\b(?:make|change|switch|to|a|larger?|big(?:ger)?|small|smaller|medium|size|sm|lg|cancel|delete|remove|take|off|scratch|add|some|with|and|or|no|without|extra|more|less|light|easy|on|the|side|of|separately|salt|pepper|tomato|ketchup|catsup|ice|one|two|three)\b/g;
   var cue = /[改换变大小盐鹽酱醬冰]|胡椒|取消|删掉|删除|去掉|不要|撤掉|拿掉|\b(?:larger?|big(?:ger)?|small|smaller|sm|lg|change|switch|remove|cancel|delete|scratch|take|salt|pepper|ketchup|catsup|ice)\b/;
 
-  function parse(menu, lines, focus, text) {
+  // Include common follow-ups normally handled by the full menu parser
+  // when a prior segment failed to establish a safe target.
+  function stripOtherModifiers(value) {
+    return value.replace(/刚才|刚刚|那道|这道|刚点的|前面|最后|之前|来|些|儿|都|给|它|一下|葱花?|洋葱|辣|味精|油|酱汁|椒盐|调料|卡真|卡津|卡珍|茄汁|盐巴/g, '')
+      .replace(/\b(?:another|same|more|some|please|green|onions?|scallions?|spicy|mild|spice|oil|msg|sauce|cajun|ketch|up|seasoning|put|in|as|well)\b/g, '');
+  }
+
+  // Dictation may fuse "NoSalt" or insert spaces inside "番 茄 酱". Probe
+  // the fallback's instruction grammar without allowing dish names, duplicate
+  // targets or previous notes to affect the classification.
+  function unnamedNote(lines, text) {
+    var food, drink;
+    lines.forEach(function (line) {
+      if (!line) return;
+      var name = {zh:line.zh, en:line.en};
+      if (local.drinkId(line.zh) || local.drinkId(line.en)) drink = name;
+      else food = name;
+    });
+    var probe = local.parse([], [food, drink].filter(Boolean), text);
+    return probe.actions.some(function (a) { return a.op === 'update'; });
+  }
+
+  function parse(menu, lines, focus, text, blocked) {
     if (typeof text !== 'string' || !text.trim()) return null;
-    var value = spoken.normalize(text).toLowerCase().trim()
+    var normalized = spoken.normalize(text);
+    var value = normalized.toLowerCase().trim()
       .replace(/^(?:请|帮我|麻烦你?|给我|please\s+|(?:can|could) you\s+)+/, '')
-      .replace(/(?:[，,。.!！?？\s]|吧|谢谢|\bplease|\bthanks?|\bthank you)+$/, '');
+      .replace(/(?:[，,。.!！?？…\s]|吧|谢谢|\bplease|\bthanks?|\bthank you)+$/, '');
     var references = 0;
     value = value.replace(reference, function () { references++; return ' '; })
       .replace(/^[\s,，、]+|[\s,，、]+$/g, '');
+    var unresolved = {text:text, actions:[], unmatched:[text]};
+    var words = blocked ? stripOtherModifiers(value) : value;
+    if (words.replace(enWords, '').replace(zhWords, '').replace(/[\s,，、。.!！?？&+\d]/g, '')) {
+      if (blocked && Array.isArray(lines) && unnamedNote(lines, value)) return unresolved;
+      return null;
+    }
+    // A gap is different from a fresh conversation with one known line.
+    // Return a reviewable result before either parser can reuse that line.
+    if (blocked && (references || value)) return unresolved;
+    // A pause can split "不要盐" or "大虾炒饭" into two segments.
+    var compact = value.replace(/\s+/g, '');
+    if (/^(?:不要|大|小)$/.test(compact)) return unresolved;
     if (!references && !cue.test(value)) return null;
-    if (value.replace(enWords, '').replace(zhWords, '').replace(/[\s,，、。.!！?？&+\d]/g, '')) return null;
-    var blocked = {text:text, actions:[], unmatched:[text]};
-    if (references > 1 || !Array.isArray(lines) || !value) return blocked;
+    if (references > 1 || !Array.isArray(lines) || !value) return unresolved;
     var target = focus === -1 && lines.length === 1 ? 0 : focus;
-    if (typeof target !== 'number' || target % 1 !== 0 || target < 0 || target >= lines.length) return blocked;
+    if (typeof target !== 'number' || target % 1 !== 0 || target < 0 || target >= lines.length) return unresolved;
     var line = lines[target], match = identify(menu, line);
-    if (!match) return blocked;
-    var discard = remove.test(value.replace(/\s+/g, ''));
+    if (!match) return unresolved;
+    var discard = remove.test(compact);
     var action = {op:discard ? 'remove' : 'update', target:target,
       id:!discard && line.pending ? line.id : '', opt:-1, qty:0, zh:'', en:''};
     if (!discard) {
       var size = sizeStart.exec(value);
       if (size) {
         action.opt = option(match.item, line, /^(大|large|big|lg)/.test(size[1]) ? '大' : '小');
-        if (action.opt < 0) return blocked;
+        if (action.opt < 0) return unresolved;
         value = value.slice(size[0].length).trim().replace(/^(?:[，,、]|and\b|和)\s*/, '');
       }
       if (value) {
@@ -78,8 +111,8 @@
         var parsed = local.parse([], [line], note);
         var a = parsed.actions[0];
         if (parsed.unmatched.length || parsed.actions.length !== 1 || a.op !== 'update' ||
-            a.target !== 0 || a.id || a.qty || a.opt !== -1) return blocked;
-        if (match.drink && /盐|鹽|胡椒|[酱醬]|salt|pepper|ketchup|catsup/.test(note)) return blocked;
+            a.target !== 0 || a.id || a.qty || a.opt !== -1) return unresolved;
+        if (match.drink && /盐|鹽|胡椒|[酱醬]|salt|pepper|ketchup|catsup/.test(note)) return unresolved;
         action.zh = a.zh;
         action.en = a.en;
       }

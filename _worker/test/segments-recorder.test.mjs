@@ -6,16 +6,18 @@ import limits from '../../voice-limits.js';
 
 const source = readFileSync(new URL('../../recorder.js', import.meta.url), 'utf8');
 
-async function session({ mode = 'ios', rate = 44100, wait = false } = {}) {
+async function session({ mode = 'ios', rate = 44100, wait = false, firstError } = {}) {
   const win = new EventTarget();
   win.document = new EventTarget();
   win.WcwVoiceLimits = limits;
-  const timers = new Map(), events = [], clips = [], encoders = [];
+  const timers = new Map(), events = [], clips = [], encoders = [], constraints = [];
   let id = 0, processor, allow, grants = 0, contexts = 0, closed = 0, stopped = 0;
   const track = { stop() { stopped++; } };
   const stream = { getTracks: () => [track] };
-  win.navigator = { mediaDevices: { getUserMedia() {
+  win.navigator = { mediaDevices: { getUserMedia(request) {
+    constraints.push(JSON.parse(JSON.stringify(request)));
     grants++;
+    if (firstError && grants === 1) return Promise.reject({ name: firstError });
     return wait ? new Promise(resolve => { allow = () => resolve(stream); }) : Promise.resolve(stream);
   } } };
   class Audio {
@@ -65,16 +67,21 @@ async function session({ mode = 'ios', rate = 44100, wait = false } = {}) {
     onError(reason) { events.push('error ' + reason); }
   });
   await Promise.resolve();
+  if (firstError) await Promise.resolve();
   function feed(n, value = 0) {
     // Deliberately misalign device, VAD and resampler boundaries.
-    const block = new Float32Array(2048).fill(value);
+    const block = new Float32Array(2048);
+    if (typeof value === 'number') block.fill(value);
     for (let i = 0; i < n; i += block.length) {
       const input = block.subarray(0, Math.min(n - i, block.length));
+      if (typeof value === 'function') {
+        for (let j = 0; j < input.length; j++) input[j] = value((i + j) / rate);
+      }
       processor.onaudioprocess({ inputBuffer: { getChannelData: () => input } });
     }
   }
   return {
-    win, track, controls, events, clips, encoders, fire, feed, allow,
+    win, track, controls, events, clips, encoders, fire, feed, allow, constraints,
     sound(seconds, value) { feed(Math.round(rate * seconds), value); },
     counts() { return { grants, contexts, closed, stopped, timers: timers.size }; }
   };
@@ -230,4 +237,77 @@ test('an interrupted native recorder finishes its last file or releases after an
     assert.equal(r.counts().stopped, 1);
     assert.equal(r.counts().timers, 0);
   }
+});
+
+test('microphone processing is requested, with a plain-audio fallback only for unsupported constraints', async () => {
+  const r = await session({ firstError: 'OverconstrainedError' });
+  assert.deepEqual(r.constraints, [
+    { audio: { noiseSuppression: true, echoCancellation: true, autoGainControl: true }, video: false },
+    { audio: true, video: false }
+  ]);
+  assert.deepEqual(r.events, ['ready']);
+  r.controls.stop();
+  const denied = await session({ firstError: 'NotAllowedError' });
+  assert.equal(denied.constraints.length, 1);
+  assert.match(denied.events[0], /请允许/);
+});
+
+const tone = (hz, t) => Math.sin(2 * Math.PI * hz * t);
+const room = t => .026 * tone(80, t) + .012 * tone(180, t) + .007 * tone(915, t);
+const speech = t => .14 * tone(230, t) + .09 * tone(460, t) + .055 * tone(1380, t);
+
+test('steady fan noise and isolated knocks do not start or extend an order', async () => {
+  const r = await session({ rate: 16000 });
+  const knocks = t => room(t) + (t % 1.7 < .025 ? .45 * tone(1200, t) : 0);
+  r.sound(22, knocks);
+  r.controls.cut();
+  assert.deepEqual(r.events, ['ready']);
+  r.sound(.7, t => room(t) + speech(t));
+  r.sound(.5, room);
+  r.sound(.98, knocks);
+  assert.equal(r.clips.length, 0);
+  r.sound(.02, room);
+  assert.equal(r.clips.length, 1);
+  r.controls.stop();
+  assert.deepEqual(r.events, ['ready', 'segment', 'stop']);
+});
+
+test('background attenuation keeps weak syllables either side of both speech bursts', async () => {
+  const r = await session({ rate: 16000 });
+  r.sound(2, room);
+  const burst = t => room(t) + (t < .32 || t >= .86 ? .13 : 1) * speech(t);
+  for (let i = 0; i < 2; i++) {
+    r.sound(1.26, burst);
+    r.sound(1.9, room);
+  }
+  r.controls.stop();
+  assert.equal(r.clips.length, 2);
+  for (const clip of r.clips) {
+    const pcm = await samples(clip);
+    const power = (s, duration) => {
+      const p = Math.round(s * 16000), n = Math.round(duration * 16000);
+      let sum = 0;
+      for (let j = 0; j < n; j++) sum += (pcm.readInt16LE(2 * (p + j)) / 32768) ** 2;
+      return Math.sqrt(sum / n);
+    };
+    const noise = power(.06, .15);
+    assert.ok(noise < .015, 'quiet background is attenuated');
+    const onset = pcm.length / 32000 - 1.10 - .86;
+    assert.ok(onset > .2);
+    assert.ok(power(onset + .04, .20) > noise * 1.15);
+    assert.ok(power(onset + .4, .32) > .085);
+    assert.ok(power(onset + .92, .26) > noise * 1.15);
+  }
+});
+
+test('a short natural gap near twenty seconds avoids a mid-word hard cut', async () => {
+  const r = await session({ rate: 16000 });
+  r.sound(17.6, .25);
+  r.sound(.8, 0);
+  assert.equal(r.clips.length, 1);
+  assert.equal((await samples(r.clips[0])).length, 2 * 16000 * 18.4);
+  r.sound(2, -.25);
+  r.controls.stop();
+  assert.equal(r.clips.length, 2);
+  assert.equal((await samples(r.clips[1])).readInt16LE(0), -8192);
 });

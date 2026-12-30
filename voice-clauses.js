@@ -1,0 +1,108 @@
+/* Split a single transcript, never a recording boundary. The caller resolves
+   each clause against the evolving order and keeps the original for review. */
+(function () {
+  'use strict';
+
+  var number = /^(\d+|[一二两三四五六七八九十]+|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b)\s*(?:[份个只碗杯瓶罐听]|(?:orders?|pieces?|cups?|bottles?|cans?)\b(?:\s+of\b)?)?/i;
+  var suffix = /^(?:(?:with\s+)?(?:combo|lunch)|meal\s+box|plain|large|small|pint|quart|套餐|午餐|(?:特惠)?餐盒|单点|[大小](?:份|碗)|配.+|with\s+.+|(?:加上?|add|plus|w\.?)\s*(?:cheese|芝士|起司|奶酪))$/i;
+  var partial = /^(?:其中|另外?[一两二三四五六七八九十\d]|剩下|分别|一半|各[加放要]|\b(?:the\s+other|one\s+of|the\s+rest|half|each\s+with)\b)/i;
+  var instruction = /^(?:不要|不放|不加|少放|多放|去冰|免|加(?!拿大)|另放|配|分开|改成|换成|[大小]的|\b(?:with|without|no|extra|less|light|mild|add|on the side)\b)/i;
+
+  function note(value) {
+    // Only whole kitchen instructions. "Pepper steak" and "ice cream" are dishes.
+    if (!/盐|鹽|胡椒|酱|醬|冰|油|葱|辣|味精|\b(?:salt|pepper|ketchup|catsup|ice|oil|onions?|scallions?|spicy|msg|sauce)\b/i.test(value)) return false;
+    return !value.replace(/不要|不放|不加|少放|多放|免|少|多|去|加|配|另放|和|食?盐|鹽|胡椒粉?|(?:番茄|蕃茄|西红柿)[酱醬]|冰块?|油|洋?葱花?|辣|味精|酱汁/g, '')
+      .replace(/\b(?:with|and|without|no|extra|less|light|add|on|the|side|salt|pepper|tomato|ketchup|catsup|ice|oil|green|onions?|scallions?|spicy|msg|sauce)\b/gi, '')
+      .replace(/[\s&+]/g, '');
+  }
+
+  function portions(value) {
+    value = value.replace(/^(?:and\s+|和|还有)\s*/i, '');
+    var count = number.exec(value);
+    if (partial.test(value)) return true;
+    if (!count) return false;
+    var tail = value.slice(count[0].length).trim();
+    return instruction.test(tail) || note(tail) || /^(?:[大小](?:份|碗|号)?|small|large)$/i.test(tail);
+  }
+
+  function tokens(text) {
+    var parts = [], mark = /[，,、；;。\r\n.!！…?？]/g, start = 0, hard = false, match;
+    var sentence = 0, first = 0;
+    function push(end) {
+      var value = text.slice(start, end).trim();
+      if (value) parts.push({value:value, hard:hard});
+      return !!value;
+    }
+    while ((match = mark.exec(text))) {
+      // A printed "w." or an initial in "F.R." belongs to the name.
+      if (match[0] === '.' && /\b[a-z]$/i.test(text.slice(Math.max(start, match.index - 2), match.index))) continue;
+      if (/[?？]/.test(match[0])) {
+        // Keep the question with its read-back ("one Coke, right?") without
+        // swallowing separate sentences before or after it.
+        parts.length = first;
+        start = sentence;
+        push(mark.lastIndex);
+      } else if (push(match.index)) hard = false;
+      start = mark.lastIndex;
+      if (/[；;。\r\n.!！…?？]/.test(match[0])) {
+        hard = true;
+        first = parts.length;
+        sentence = start;
+      }
+    }
+    push(text.length);
+    return parts;
+  }
+
+  function split(text) {
+    if (typeof text !== 'string' || !text.trim()) return [];
+    text = text.trim();
+    // These commas and decimal points carry meaning.
+    if (/\bvalue\s*#?\s*\d+\s*[:：]|\d\.\d|\d[,，]\d{3}|(?:^|\s)\.\d/i.test(text)) return [text];
+    var parts = tokens(text), result = [], lastWasNote = false;
+    if (parts.some(function (p) {
+      return portions(p.value) || /^(?:不|不要|不加|别|不是|no|not|without|don't|do not)$/i.test(p.value);
+    })) return [text];
+    for (var i = 0; i < parts.length; i++) {
+      var value = parts[i].value, next = parts[i + 1], count = number.exec(value);
+      // A pause within a mixed-language alias need not turn either half
+      // into a quantity. Limit this to a complete alias, never "five wings".
+      if (next && /^[七分]$/.test(value) && /^five\b/i.test(next.value)) {
+        if (!/^five$/i.test(next.value)) return [text];
+        next.value = value + ' ' + next.value;
+        continue;
+      }
+      if (next && /^(?:加上?|with|add|plus|配)$/i.test(value)) {
+        next.value = value + ' ' + next.value;
+        continue;
+      }
+      // An isolated count needs its noun. Repeating that same count before
+      // the noun is a hesitation. Different counts may be a correction.
+      if (count && count[0] === value) {
+        if (!next) return [text];
+        var again = number.exec(next.value);
+        if (again) {
+          if (again[0].trim().toLowerCase() === value.toLowerCase() ||
+              again[1].toLowerCase() === value.toLowerCase()) continue;
+          return [text];
+        }
+        if (note(next.value) || instruction.test(next.value)) return [text];
+        next.value = value + ' ' + next.value;
+        continue;
+      }
+      var isNote = note(value);
+      if (result.length && !/[?？]$/.test(result[result.length - 1]) &&
+          (suffix.test(value) || isNote && (!parts[i].hard || lastWasNote))) {
+        result[result.length - 1] += ' ' + value;
+      } else {
+        result.push(value);
+      }
+      lastWasNote = isNote;
+    }
+    return result;
+  }
+
+  var api = {split:split};
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else window.WcwClauses = api;
+})();

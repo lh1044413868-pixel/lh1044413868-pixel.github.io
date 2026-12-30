@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import html from '../index.html';
 import limits from '../voice-limits.js';
 import { understand, translateNote, originalDish } from './ai.mjs';
+import { phoneTranscript } from './speakers.mjs';
 import { prepareWords, syncWords } from './words.mjs';
 
 // Use the same menu as the till. A price is never supplied by the language model.
@@ -146,11 +147,11 @@ async function route(request, env, path) {
   if (path !== '/api/order') return session;
   if (!env.OPENAI_API_KEY) return failure(503, 'ai_unavailable');
 
-  let lines, text, audio, note, focus, transcribeOnly = false;
+  let lines, text, audio, note, focus, transcribeOnly = false, phone = false;
   try {
     if (type === 'application/json') {
       const data = await (await bounded(request, 65536)).json();
-      if (data.transcribeOnly !== undefined) return failure(400, 'invalid');
+      if (data.transcribeOnly !== undefined || data.speakerMode !== undefined) return failure(400, 'invalid');
       if (typeof data?.translate === 'string') {
         note = data.translate.trim();
         if (!note || note.length > 160) return failure(400, 'invalid');
@@ -171,6 +172,11 @@ async function route(request, env, path) {
       const flags = form.getAll('transcribeOnly');
       if (flags.length > 1 || (flags.length && flags[0] !== '1')) return failure(400, 'invalid');
       transcribeOnly = flags.length === 1;
+      const phoneFlags = form.getAll('speakerMode');
+      if (phoneFlags.length && (!transcribeOnly || phoneFlags.length !== 1 || phoneFlags[0] !== '1')) {
+        return failure(400, 'invalid');
+      }
+      phone = phoneFlags.length === 1;
       lines = ticket(JSON.parse(form.get('lines') || '[]'));
     } else return failure(415, 'format');
   } catch (e) { return failure(e instanceof RangeError ? 413 : 400, 'invalid'); }
@@ -178,8 +184,13 @@ async function route(request, env, path) {
   const current = await staff.session(token, 'check');
   if (current.status !== 200) return current;
   try {
+    if (phone) {
+      const transcript = await phoneTranscript(env.OPENAI_API_KEY, audio);
+      if (transcript) return {status:200, body:transcript};
+    }
     const body = note ? await translateNote(env.OPENAI_API_KEY, note) :
       await understand({key:env.OPENAI_API_KEY, menu, lines, text, audio, focus, transcribeOnly});
+    if (phone) body.turns = [{role:'unknown', text:body.text}];
     return {status:200, body};
   } catch (e) {
     if (/^ai_(quota|busy|timeout|audio|unavailable|invalid)$/.test(e.code)) {

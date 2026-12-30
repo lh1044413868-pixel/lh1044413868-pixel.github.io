@@ -11,6 +11,9 @@
 !voice-limits.js
 !voice-focus.js
 !voice-plan.js
+!voice-clauses.js
+!voice-repeat.js
+!voice-dialogue.js
 !voice-queue.js
 !review.js
 !word-picker.css

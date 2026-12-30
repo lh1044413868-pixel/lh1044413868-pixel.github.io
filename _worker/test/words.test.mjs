@@ -118,6 +118,72 @@ test('a correction in a list is paired only with an unambiguous phrase', () => {
   assert.deepEqual(book.parts('两份大叉休凡，一份小云吞汤', rows.slice().reverse()), []);
 });
 
+test('speakerphone greetings, read-backs and changes of mind cannot become dish names', () => {
+  const d = device(), book = d.open();
+  for (const phrase of [
+    '喂你好', '您好', '好嘞', '好的', '没错', '请稍等', '稍等一下', '谢谢', '再见', '不好意思',
+    '一份春卷没错', '春卷对吗', '春卷對嗎', '春卷对吧', '叉休凡对不对', '春卷等一下', '我确认一下',
+    '我重复一遍', '再说一遍', '春卷说错了', '不是春卷', '我是说春卷', '春卷换虾卷', '春卷改虾卷',
+    'Hello', 'OK', 'Yeah', 'All right', 'thanks', 'Thank you', 'Sounds good', 'please hold', 'Go ahead',
+    'Spring roll right', 'char fan okay', 'Is that correct', 'sorry Kook', 'I mean Kook', 'Kook instead'
+  ]) {
+    assert.equal(book.extract(phrase), null, phrase);
+    assert.equal(book.learn(phrase, 'app:0', false), false, phrase);
+    assert.equal(book.learn(phrase, 'app:0', true), false, phrase);
+  }
+  assert.equal(d.saved(), '');
+  assert.deepEqual(book.extract('请来一份小叉休凡谢谢'), {alias:'叉休凡', qty:1, size:'小'});
+});
+
+test('a repeated name is not a new alias, even if the model collapses it into one item', () => {
+  const book = device().open(), row = book.action({qty:1}, 'app:0');
+  for (const phrase of ['春卷春卷', '一份春卷 春卷', '叉休凡叉休凡叉休凡', '大春卷小春卷',
+    'Kook KOOK', 'char-Faan CHAR FAAN', '春卷，春卷']) {
+    assert.deepEqual(book.parts(phrase, [row]), [], phrase);
+    assert.equal(book.learn(phrase, row.id, true), false, phrase);
+  }
+  assert.deepEqual(book.parts('春娟，春娟', [row, row]), []);
+  for (const alias of ['可可', 'Coco', 'Kook']) {
+    assert.equal(book.learn(alias, 'drink:0', true), true, alias);
+    assert.deepEqual(choices(book.resolve('两瓶' + alias, [])), [['drink:0',2,0]]);
+  }
+  assert.equal(book.learn('Bonbon', 'ck:12', true), true);
+  assert.deepEqual(choices(book.resolve('small Bonbon', [])), [['ck:12',1,0]]);
+});
+
+test('the spoken count must match even for one action, before a correction is associated', () => {
+  const book = device().open(), a = book.action({qty:2, size:'小'}, 'fr:2');
+  for (const text of ['叉休凡', '一份小叉休凡', 'three small char faan', '三瓶酷可', '两份叉休凡？']) {
+    assert.deepEqual(book.parts(text, [a]), [], text);
+  }
+  for (const edit of [{op:'update'}, {op:'remove'}, {zh:'少油', en:'Less Oil'}]) {
+    assert.deepEqual(book.parts('两份小叉休凡', [{...a, ...edit}]), []);
+  }
+  assert.deepEqual(book.parts('两份小叉休凡', [a]), [{alias:'叉休凡',qty:2,size:'小'}]);
+  assert.deepEqual(book.parts('two small char faan', [a]), [{alias:'char faan',qty:2,size:'小'}]);
+});
+
+test('new learning filters do not invalidate, erase or prevent deletion of old shared rows', async t => {
+  const d = device(), book = d.open(), requests = [];
+  const remote = [{alias:'稍等一下', id:'app:0', ready:true}, {alias:'叉休凡', id:'fr:2', ready:true}];
+  const channel = sync.create(book, d.storage, (body, done) => requests.push({body, done}), () => {}, words);
+  t.after(channel.stop);
+  channel.refresh();
+  requests.shift().done(null, {version:3, rows:remote});
+  assert.deepEqual(d.open().list().map(r => r.alias), ['稍等一下', '叉休凡']);
+  assert.deepEqual(choices(d.open().resolve('两份小叉休凡', [])), [['fr:2',2,0]]);
+  channel.learn([{alias:'稍等一下', id:'app:1', corrected:true}, {alias:'Spring roll right', id:'app:0'}]);
+  assert.deepEqual(requests[0].body, {});
+  requests.shift().done(null, {version:3, rows:remote});
+  assert.equal(book.list()[0].id, 'app:0');
+  channel.forget('稍等一下');
+  const deletion = requests.shift();
+  assert.deepEqual(deletion.body.changes, [{op:'forget', alias:'稍等一下', base:3}]);
+  await prepareWords(deletion.body, dishIds, s => s);
+  deletion.done(null, {version:4, rows:remote.slice(1)});
+  assert.deepEqual(d.open().list().map(r => r.alias), ['叉休凡']);
+});
+
 test('kitchen notes stay with the correct portions and outside the dictionary', () => {
   const book = device().open();
   book.learn('叉休凡', 'fr:2', true);

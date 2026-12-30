@@ -2,7 +2,17 @@
 (function () {
   'use strict';
 
-  var numbers = 'zero one two three four five six seven eight nine ten eleven twelve'.split(' ');
+  var numbers = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' ');
+  var tens = 'twenty thirty forty fifty sixty seventy eighty ninety'.split(' ');
+  var compound = new RegExp('\\b(' + tens.join('|') + ')(?:[ -]+(' + numbers.slice(1, 10).join('|') + '))?\\b', 'gi');
+  var single = new RegExp('\\b(' + numbers.join('|') + ')\\b', 'g');
+  var spokenRules = typeof module === 'object' && module.exports ? require('./spoken.js') : window.WcwSpoken;
+  var countWord = '\\b(?:' + numbers.slice(1).join('|') + '|[1-9]\\d?)\\b';
+  var countRun = new RegExp(countWord + '(?:[\\s,，]+' + countWord + ')+(?=\\s*[a-z\\u3400-\\u9fff])', 'gi');
+  var repeatedUnit = new RegExp('(' + countWord + '\\s+(?:orders?|pieces?|bottles?|cups?|cans?)(?:\\s+of)?\\b)(?:[\\s,，]+\\1\\b)+', 'gi');
+  var cnCount = '(?:[一两二三四五六七八九十]{1,3}|[1-9]\\d?)', cnUnit = '[只份个颗碗杯瓶罐听]';
+  var unitRun = new RegExp('(^|[^一两二三四五六七八九十\\d])((?:' + cnCount + cnUnit +
+    '?[\\s,，、]+)+' + cnCount + cnUnit + ')', 'g');
   var notes = [
     ['不要葱', 'No Scallions', /(?:不要(?:放)?葱(?:花)?|不[放加]葱(?:花)?|免葱|(?:no|without)(?:greenonions?|scallions?))$/],
     ['不要洋葱', 'No Onions', /(?:不要洋葱|不[放加]洋葱|(?:no|without)onions?)$/],
@@ -63,15 +73,46 @@
 
   // Resolve the shop's spoken names before interpreting 七 or five as a quantity.
   function fries(text) {
+    if (spokenRules && spokenRules.normalizeFries) text = spokenRules.normalizeFries(text);
     return text.replace(/([七分])[^\S\r\n]*five(?=\b|\d+[份个])/gi, function (_, kind) {
       return kind === '七' ? '芝士薯条' : '薯条';
     });
   }
 
+  function numberWords(s) {
+    return s.toLowerCase().replace(single, function (n) { return String(numbers.indexOf(n)); });
+  }
+
+  // Only collapse identical counts, never repeated dishes. Keep conflicting
+  // counts together so the whole phrase can be reviewed, including the dish.
+  function restarts(text) {
+    return text.replace(/\bfour\s+seasons\b/gi, 'FourSeasons')
+      .replace(compound, function (full, ten, unit) {
+        return String((tens.indexOf(ten.toLowerCase()) + 2) * 10 + (unit ? numbers.indexOf(unit.toLowerCase()) : 0));
+      })
+      .replace(repeatedUnit, '$1')
+      .replace(unitRun, function (full, prefix, run) {
+        var parts = run.split(/[\s,，、]+/), last = parts.pop(), end = quantity(last);
+        // “两份 十个洋葱圈” specifies two different levels of quantity.
+        if (parts.length === 1 && /份$/.test(parts[0]) && /[只个颗]$/.test(last)) return prefix + parts[0] + last;
+        var same = parts.every(function (part) {
+          var q = quantity(part);
+          return !q.rest && q.qty === end.qty && (!q.unit || q.unit === end.unit);
+        });
+        return prefix + (same ? last : run.replace(/[\s,，、]+/g, ' / '));
+      })
+      .replace(countRun, function (run) {
+        var parts = numberWords(run).split(/[\s,，]+/);
+        return parts.every(function (n) { return n === parts[0]; }) ? parts[0] : run.replace(/[,，]/g, ' ');
+      });
+  }
+
   function key(s) {
-    return s.toLowerCase()
-      .replace(/\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/g,
-        function (n) { return String(numbers.indexOf(n)); })
+    var value = numberWords(s.replace(/\bfour\s+seasons\b/gi, 'FourSeasons'));
+    // Retain a number boundary inside printed names like "Value #1: 3 …".
+    // A real "22" still matches, but compacting "2 3" cannot create "23".
+    return value
+      .replace(/(\d)[\s'’()（）.:：-]+(?=\d)/g, '$1_')
       .replace(/\bw\.\s*/g, 'with').replace(/\band\b/g, '&')
       .replace(/\b(roll|wing|dumpling|nugget)s\b/g, '$1')
       .replace(/[\s'’()（）.:：-]/g, '')
@@ -129,22 +170,35 @@
     return result;
   }
 
-  // The number inside an appetizer's name is a pack count, not an order
-  // quantity. Register both spoken orders of the count only for these packs.
+  // The printed count belongs to the whole pack, including platter sides.
+  function packSize(item) {
+    var suffix = /\s+\((\d{1,2})\)$/.exec(item.en);
+    return suffix ? +suffix[1] : 0;
+  }
+
+  function chineseNumber(n) {
+    var digits = '零一二三四五六七八九';
+    if (n < 10) return digits[n];
+    return (n >= 20 ? digits[Math.floor(n / 10)] : '') + '十' + (n % 10 ? digits[n % 10] : '');
+  }
+
+  // Register pack labels in both spoken orders, including an outer quantity
+  // such as “two orders of eight dumplings” or “两份十个洋葱圈”.
   function packNames(it, names) {
-    var pack = /^(Steamed Shrimp|(?:Steamed|Fried) Dumplings) \((\d+)\)$/.exec(it.en);
-    if (!pack) return;
-    var zh = it.zh.split('（')[0], unit = /Shrimp/.test(pack[1]) ? '只' : '个';
-    var count = pack[2], digits = {8:'八', 10:'十', 21:'二十一', 23:'二十三'};
+    var count = packSize(it);
+    if (!count) return;
+    var zh = it.zh.split('（')[0], en = it.en.replace(/\s+\(\d+\)$/, '');
+    var units = /虾$/.test(zh) ? ['只', '个'] : /饺$/.test(zh) ? ['个', '颗'] : ['个'];
     var kinds = zh === '水饺' ? [zh, '蒸饺'] : zh === '蒸饺' ? [zh, '水饺'] : [zh];
     kinds.forEach(function (name) {
       if (name !== '水饺' || zh === name) names.push(name);
-      [count, digits[count]].forEach(function (n) {
-        names.push(name + n + unit, n + unit + name, name + n, n + name);
+      [String(count), chineseNumber(count)].forEach(function (n) {
+        names.push(name + n, n + name);
+        units.forEach(function (unit) { names.push(name + n + unit, n + unit + name); });
       });
     });
-    names.push(count + ' ' + pack[1], count + ' pieces of ' + pack[1], count + ' pieces ' + pack[1],
-      count + ' piece ' + pack[1], count + ' count ' + pack[1]);
+    names.push(count + ' ' + en, count + ' pieces of ' + en, count + ' pieces ' + en,
+      count + ' piece ' + en, count + ' count ' + en);
   }
 
   // Keep all matches until a spoken option or an existing ticket disambiguates them.
@@ -162,7 +216,7 @@
           if (drinks[s] === id) register(s, 0);
         });
         if (cat.id === 'meal') names = mealNames(it);
-        if (cat.id === 'app') packNames(it, names);
+        if (it.o.length === 1) packNames(it, names);
         if (cat.id === 'kids' && /^儿童餐/.test(it.zh)) {
           var child = /^儿童餐\s*(\d+)\s*(.+)$/.exec(it.zh), kid = it.en.replace(/^Kids:\s*\d+\s*/, '');
           if (child) {
@@ -177,6 +231,7 @@
         if (/^House Special /.test(it.en)) names.push(it.en.replace('House Special', 'House'));
         if (it.en === 'Pepper Steak w. Onion') names.push('Pepper Steak');
         if (it.en === 'Chicken w. Broccoli') names.push('Chicken Broccoli');
+        if (it.en === 'French Fries') names.push('fries');
         if (it.zh === '云吞汤') names.push('云吞', 'won ton soup');
         if (it.zh === '炸鸡翅') {
           names.push('鸡翅', 'chicken wing', 'wing');
@@ -269,15 +324,29 @@
   // A piece and a platter have different prices, even when both are called "wings".
   function dishKey(q) {
     var wings = /^(?:炸?鸡翅|(?:fried)?(?:chicken)?wing)$/.test(q.rest);
-    // Pack counts that match the menu were already recognized as part of
-    // the full name. A mismatched piece count must not turn into orders.
-    if (q.qty && !/^(?:份|order)/.test(q.unit) && /^(?:蒸虾|[蒸水煎]饺|steamedshrimp|(?:steamed|fried)dumpling)$/.test(q.rest)) return '';
-    if (/^(?:只|piece)/.test(q.unit)) return wings ? '炸鸡翅每只' : '';
+    if (wings && /^(?:只|piece)/.test(q.unit)) return '炸鸡翅每只';
     // “Five chicken wings” counts individual wings; “five orders of chicken
     // wings” counts platters. An unqualified name still needs clarification.
     if (q.qty && !q.unit && /^(?:fried)?chickenwing$/.test(q.rest)) return '炸鸡翅每只';
     if (wings && !/^(?:份|order)/.test(q.unit)) return '';
     return q.rest;
+  }
+
+  // Only an explicit order unit can multiply a packed item's price. A bare
+  // count on a platter with a named side must match its menu pack as well.
+  function packChoices(q, choices) {
+    if (!q.qty || /^(?:份|order)/.test(q.unit)) return choices;
+    if (choices.some(function (m) { return packSize(m.item); })) {
+      if (q.unit && !/^(?:只|个|piece)/.test(q.unit)) return [];
+      var pieces = q.qty;
+      var matches = choices.filter(function (m) { return packSize(m.item) === pieces; });
+      if (matches.length) q.qty = 1;
+      return matches;
+    }
+    if (/^(?:只|piece)/.test(q.unit)) {
+      return choices.filter(function (m) { return m.item.zh === '炸鸡翅（每只）'; });
+    }
+    return choices;
   }
 
   function action(op, target, id, opt, qty) {
@@ -295,12 +364,11 @@
     var dish = dishKey(q), alias = personal[dish];
     if (alias !== undefined) dictionary.matched = true;
     if (alias === false) return;
-    var matches = alias ? [alias] : map[dish] || [], targets = [];
+    var matches = packChoices(q, alias ? [alias] : map[dish] || []), targets = [];
     // “Cancel ten dumplings” removes one ten-piece pack, even when the
     // original ticket merged multiple packs into the same line.
-    if (!q.qty && /[\d八十]/.test(subject) && matches.some(function (m) {
-      return /^(Steamed Shrimp|(?:Steamed|Fried) Dumplings) \(\d+\)$/.test(m.item.en);
-    })) q.qty = 1;
+    if (!q.qty && /[\d一两二三四五六七八九十]/.test(subject) &&
+        matches.some(function (m) { return packSize(m.item); })) q.qty = 1;
     if (!q.rest || q.qty < 0 || q.qty > 99 || (!q.qty && q.rest !== subject)) return;
     lines.forEach(function (line, i) {
       var byName = matches.some(function (m) {
@@ -398,7 +466,7 @@
         var dish = dishKey(q), alias = personal[dish];
         if (alias === false) { dictionary.matched = true; return unknown(raw); }
         if (alias) dictionary.matched = true;
-        var choices = alias ? [alias] : (map[dish] || []), first = choices[0];
+        var choices = packChoices(q, alias ? [alias] : (map[dish] || [])), first = choices[0];
         if (!first && !found.length) {
           var parts = joinedDrinks(s, map, personal);
           if (parts) return parts.forEach(clause);
@@ -455,18 +523,17 @@
       else last = a;
     }
     // A value meal can include several commas in its printed name.
-    var spoken = fries(text)
-      .replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d{1,2})(?:\s*[,，]\s*\1\b)+(?=\s+[a-z])/gi, '$1')
+    var spoken = restarts(fries(text))
       .replace(/(?:[\s.,，。!！]+(?:and\s+)?(?:that['’]?s (?:it|all)|thanks?|thank you|就这些|就这样))+[\s.,，。!！]*$/i, '');
     var full = key(spoken);
     if (map[full] || map[quantity(full).rest]) clause(spoken);
     else if (unclearScope.test(full)) unknown(text);
     else spoken.replace(/(sweet|hot|rice|jack|chicken|shrimp)\s+and\s+(sour|spicy|gravy|jill|broccoli)/gi, '$1 & $2')
         .replace(/\bsalt\s+and\s+pepper\b/gi, 'salt & pepper')
-        .replace(/([饭面汤卷翅鸡虾牛葱油辣盐精条椒酱放乐碧浪水事茶治盒餐饺只个冰]|[a-z])\s*(?=(?:其中|另外|另)?(?:\d+|[一两二三四五六七八九十]+)[个份只碗杯罐听瓶])/gi,
+        .replace(/([饭面汤卷翅鸡虾牛葱油辣盐精条椒酱放乐碧浪水事茶治盒餐饺只个颗冰圈角包口]|[a-z])\s*(?=(?:其中|另外|另)?(?:\d+|[一两二三四五六七八九十]+)[个颗份只碗杯罐听瓶])/gi,
           function (match, end, at, input) {
             return /蒸虾$|[水蒸煎]饺$|儿童餐$/.test(input.slice(0, at + 1)) &&
-              /^(?:\d+|[一两二三四五六七八九十]+)[只个]/.test(input.slice(at + match.length)) ? match : end + '，';
+              /^(?:\d+|[一两二三四五六七八九十]+)[只个颗]/.test(input.slice(at + match.length)) ? match : end + '，';
           })
         .replace(/薯条\s*(?=(?:[大小]份?)?(?:芝士)?薯条)/g, '薯条，')
         .replace(/(再来|再加|再要|还有|然后)/g, '，$1').replace(/(还有|然后)/g, '')

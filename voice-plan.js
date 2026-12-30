@@ -144,7 +144,7 @@
     snapshot(menu, original, result, focusKey);
     return {actions:result, focusKey:focusKey};
   }
-  var api = {context:context, append:append};
+  var api = {context:context, append:append, snapshot:snapshot};
   if (typeof module === 'object' && module.exports) module.exports = api;
   else window.WcwPlan = api;
 })();

@@ -7,6 +7,8 @@
   var recording, clock, original, pending, conversation, mode = '';
   var book, sync, proposal, retryId;
   var requests = [], history = [], learning = [], dismissed = [];
+  var phone = false, lastCut = -Infinity, lastStop = -Infinity;
+  var roles = {customer:'可能是客人', staff:'可能是店员', background:'疑似旁人', unknown:'未分清'};
   var pin = $('staffPin');
   var text = $('voiceText');
   var mic = $('micBtn');
@@ -322,7 +324,7 @@
     $('voiceBtnLabel').textContent = '语音点单';
     text.value = '';
     $('swapSauce').onclick = null;
-    ['review','unknownList','queueErrors','segmentList','heardInfo','baseTicket','wordHint','voiceStatus','undoDismiss'].forEach(function (id) {
+    ['review','repeatList','unknownList','queueErrors','segmentList','heardInfo','baseTicket','wordHint','voiceStatus','undoDismiss'].forEach(function (id) {
       $(id).textContent = '';
     });
     if (focus) $('voiceBtn').focus({preventScroll:true});
@@ -355,15 +357,19 @@
     });
     requests.push(req);
   }
-  function transcribe(blob, filename, callback) {
+  function transcribe(blob, filename, callback, usePhone) {
     var data = new FormData();
     data.append('audio', blob, filename);
     data.append('transcribeOnly', '1');
+    if (usePhone === undefined ? phone : usePhone) data.append('speakerMode', '1');
     send(data, callback);
   }
-  function parseSegment(input, ctx, localOnly, done) {
+  function parseSegment(input, ctx, localOnly, done, part) {
+    var dialogue = window.WcwDialogue;
+    var direct = dialogue.parse(till.menu, ctx, input);
+    if (direct) { done(null, direct); return; }
     var clean = window.WcwSpoken.normalize(input);
-    var ref = window.WcwFocus.parse(till.menu, ctx.lines, ctx.focus, clean);
+    var ref = window.WcwFocus.parse(till.menu, ctx.lines, ctx.focus, clean, ctx.blocked);
     var learned = !ref && book.resolve(clean, ctx.lines);
     var local = ref || learned || window.WcwLocal.parse(till.menu, ctx.lines, clean);
     function prepare(data, preferred) {
@@ -371,13 +377,22 @@
         done('ai_invalid');
         return;
       }
+      // Only the trusted local named-quantity grammar may set an absolute
+      // quantity. Model output is always scoped to validated plan actions.
+      delete data.recount;
+      if (ctx.blocked && data.actions.some(function (a) {
+        return a.op !== 'add' && !dialogue.namesTarget(input, ctx.lines[a.target]);
+      })) {
+        data.actions = data.actions.filter(function (a) { return a.op === 'add'; });
+        data.unmatched.push(input);
+      }
       data.text = data.text || clean;
       if (input !== data.text) data.rawText = input;
       if (!data.actions.length && !data.unmatched.length) data.unmatched.push(input);
       // A phrase is bound to this particular utterance. Never infer an alias
       // from a combined transcript, a note, a cancellation or unrelated audio.
-      if (!data.unmatched.length && !ref) {
-        var parts = book.parts(data.text, data.actions);
+      if (!data.unmatched.length && !ref && !(part && (part.multi || part.uncertain))) {
+        var parts = book.parts(input, data.actions);
         data.actions.forEach(function (a, i) {
           if (a.op !== 'add' || !parts[i]) return;
           a.phrase = parts[i];
@@ -397,6 +412,17 @@
       prepare(result, false);
     });
   }
+  function phoneHint() {
+    return phone ? '说话人仅供参考，点原话核对' : mode === 'recording' ?
+      '停顿自动分段 · 可边说边点菜单' : '接电话时开启，辅助区分客人和店员';
+  }
+  $('phoneMode').onclick = function () {
+    if (!conversation) return;
+    phone = !phone;
+    $('phoneMode').setAttribute('aria-pressed', String(phone));
+    $('phoneMode').textContent = phone ? '✓ 电话免提' : '电话免提';
+    $('voiceHint').textContent = phoneHint();
+  };
   function duration(s) { return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2); }
   function controls() {
     var available = window.WcwRecorder && window.WcwRecorder.supported();
@@ -412,7 +438,7 @@
       !available ? '请用键盘听写' : hasItems ? '继续录音' : '开始录音';
     if (!active) {
       $('voiceHint').className = '';
-      $('voiceHint').textContent = '';
+      $('voiceHint').textContent = phoneHint();
     }
     $('wordsBtn').disabled = !!mode || conversation.state().busy;
     $('voiceTitle').textContent = !mode && hasItems ? '核对点单' : '语音点单';
@@ -420,10 +446,11 @@
   // Checkpoint staff edits only when all earlier requests have settled.
   function checkpoint() {
     if (!conversation || !proposal || conversation.state().busy) return;
-    conversation.adopt(proposal.actions, proposal.focusKey, proposal.unknown);
+    conversation.adopt(proposal.actions, proposal.focusKey, proposal.unknown, proposal.repeats, proposal.blocked);
   }
   function startRecording() {
-    if (mode || !session || !conversation || $('voiceMain').hidden) return;
+    if (mode || !session || !conversation || $('voiceMain').hidden || Date.now() - lastStop < 350) return;
+    lastCut = -Infinity;
     if (!window.WcwRecorder.supported()) {
       showInput(true);
       notice('请用系统键盘听写或打字', true);
@@ -438,6 +465,7 @@
     refresh(active.state());
     function ended(reason) {
       if (active !== conversation) return;
+      if (mode === 'recording' || mode === 'stopping') lastStop = Date.now();
       clearInterval(clock);
       mode = '';
       recording = null;
@@ -463,13 +491,13 @@
           $('micLabel').textContent = '停止 · ' + duration(elapsed);
           $('voiceHint').className = remaining <= 30 ? 'ending' : '';
           $('voiceHint').textContent = remaining <= 30 ? '还剩 ' + remaining + ' 秒，停止后可继续录音' :
-            '停顿自动分段 · 可边说边点菜单';
+            phoneHint();
         }
         tick();
         clock = setInterval(tick, 1000);
       },
       onSegment:function (blob, name) {
-        if (conversation === active && blob && blob.size) active.audio(blob, name);
+        if (conversation === active && blob && blob.size) active.audio(blob, name, phone);
       },
       onStop:function () { ended(''); },
       onError:ended
@@ -479,13 +507,16 @@
   mic.onclick = function () {
     if (!mode) { startRecording(); return; }
     if (mode !== 'recording' || !recording) return;
+    lastStop = Date.now();
     mode = 'stopping';
     clearInterval(clock);
     controls();
     recording.stop();
   };
   $('cutBtn').onclick = function () {
-    if (mode === 'recording' && recording) recording.cut();
+    if (mode !== 'recording' || !recording || Date.now() - lastCut < 350) return;
+    lastCut = Date.now();
+    recording.cut();
   };
   function newPanel(byMic) {
     if (!session) return;
@@ -501,7 +532,10 @@
     original = till.lines();
     dismissed = [];
     history = [];
-    proposal = {actions:[], unknown:[], focusKey:null};
+    proposal = {actions:[], unknown:[], repeats:[], blocked:false, focusKey:null};
+    phone = false;
+    $('phoneMode').setAttribute('aria-pressed', 'false');
+    $('phoneMode').textContent = '电话免提';
     pending = null;
     retryId = null;
     resetInput();
@@ -514,7 +548,8 @@
       });
     }
     conversation = window.WcwQueue.create({
-      menu:till.menu, original:original, transcribe:transcribe, parse:parseSegment, onChange:refresh
+      menu:till.menu, original:original, transcribe:transcribe, parse:parseSegment, onChange:refresh,
+      split:window.WcwDialogue.split, repeat:window.WcwRepeat.check
     });
     till.stageWith(function (a) {
       if (!conversation) return;
@@ -627,6 +662,7 @@
       a.corrected = true;
       a.remember = choice.remember;
       proposal.focusKey = a.key;
+      if (!proposal.unknown.length) proposal.blocked = false;
       mountReview(a.key);
       if (droppedNote) notice('菜品和饮料之间换项，原备注未带入，请核对。', true);
     }, function () {
@@ -640,7 +676,7 @@
     var groups = Object.create(null), hints = [];
     learning = [];
     proposal.actions.forEach(function (a) {
-      if (!a.phrase || !a.remember || !book.learnable(a.phrase.alias, a.corrected)) return;
+      if (a.op !== 'add' || !a.phrase || a.qty !== a.phrase.qty || !a.remember || !book.learnable(a.phrase.alias, a.corrected)) return;
       var key = window.WcwWords.key(a.phrase.alias);
       if (!groups[key]) groups[key] = [];
       groups[key].push(a);
@@ -664,7 +700,15 @@
     list.textContent = '';
     history.forEach(function (h) {
       var label = h.text || (state.errors.some(function (e) { return e.id === h.id; }) ? '需重试' : '转写中…');
-      entry(list, 'div', '第 ' + h.number + ' 段 · ' + label + (h.deferred ? '（等前段重试）' : ''));
+      var row = entry(list, 'div', '第 ' + h.number + ' 段 · ');
+      if (h.turns && h.turns.length) {
+        h.turns.forEach(function (turn, i) {
+          if (i) row.appendChild(document.createElement('br'));
+          entry(row, 'b', (roles[turn.role] || '未分清') + ' ');
+          row.appendChild(document.createTextNode(turn.text));
+        });
+      } else row.appendChild(document.createTextNode(label));
+      if (h.deferred) row.appendChild(document.createTextNode('（等前段重试）'));
     });
     $('toggleText').textContent = !$('voiceInput').hidden ? '收起' : history.length ? '原话' : '文字';
     var errors = $('queueErrors');
@@ -699,11 +743,12 @@
     var atEnd = top + scroll.clientHeight >= scroll.scrollHeight - 28;
     var wasLocked = proposal && proposal.locked;
     history = state.history;
-    proposal = {actions:state.actions, unknown:state.unknown.slice(), focusKey:state.focusKey, locked:!!mode || state.busy};
+    proposal = {actions:state.actions, unknown:state.unknown.slice(), focusKey:state.focusKey,
+      repeats:state.repeats.slice(), blocked:state.blocked, locked:!!mode || state.busy};
     controls();
     showHistory(state);
     mountReview();
-    if (state.errors.length || (wasLocked && !proposal.locked && (proposal.unknown.length || $('review').querySelector('.rv-missing')))) {
+    if (state.errors.length || (wasLocked && !proposal.locked && (proposal.unknown.length || proposal.repeats.length || $('review').querySelector('.rv-missing')))) {
       scroll.scrollTop = 0;
     } else if (mode && atEnd && $('voiceInput').hidden) scroll.scrollTop = scroll.scrollHeight;
     else scroll.scrollTop = top;
@@ -727,19 +772,70 @@
     proposal.focusKey = entry.action.key;
     mountReview(entry.action.key);
   };
+  function repeatReview(waiting) {
+    var list = $('repeatList'), choices = 0;
+    list.textContent = '';
+    proposal.repeats.forEach(function (r) {
+      var item = proposal.actions.filter(function (a) { return a.key === r.key && a.id === r.action.id; })[0];
+      if (!item) return;
+      var dish = book.item(item.id), unit = item.id === 'wings:0' ? '只' : '份';
+      var row = entry(list, 'div', '', 'repeat-line' + (r.review ? ' need-choice' : ' read-back'));
+      var name = dish.zh.replace(/（每只）$/, '');
+      entry(row, 'strong', (r.review ? '请核对' : '疑似复述') + ' · ' + name + ' 暂计 ' + item.qty + unit);
+      if (r.review) entry(row, 'div', (roles[r.role] ? roles[r.role] + ' · ' : '') + r.text);
+      else row.title = r.text;
+      if (r.review) choices++;
+      if (waiting) return;
+      function decide(choice) {
+        if (!conversation || proposal.locked || proposal.repeats.indexOf(r) < 0) return;
+        proposal.repeats.splice(proposal.repeats.indexOf(r), 1);
+        if (choice === 'replace') {
+          item.qty = r.action.qty;
+          if (r.action.opt >= 0) item.opt = r.action.opt;
+          if (r.action.zh || r.action.en) { item.zh = r.action.zh; item.en = r.action.en; }
+          item.remember = false;
+        }
+        if (r.review && !proposal.unknown.length && !proposal.repeats.some(function (x) { return x.review; })) {
+          proposal.blocked = false;
+          proposal.focusKey = item.key;
+        }
+        if (choice === 'add') {
+          checkpoint();
+          conversation.manual(r.action);
+        } else mountReview(item.key);
+      }
+      if (r.review) {
+        button(row, '保留原项', function () { decide('keep'); });
+        button(row, item.qty === r.action.qty ? '采用这句' : '改为 ' + r.action.qty + unit, function () { decide('replace'); });
+      }
+      button(row, '再加 ' + r.action.qty + unit, function () { decide('add'); });
+    });
+    return choices;
+  }
   function mountReview(scrollKey) {
     var waiting = proposal.locked, issueList = $('unknownList');
     var unknown = proposal.unknown;
     issueList.textContent = '';
-    unknown.forEach(function (part) {
-      var row = entry(issueList, 'div', '', 'unknown-line');
-      entry(row, 'strong', '未听清 · 未计入');
-      entry(row, 'div', part.text);
+    function unresolved(parent, part) {
+      var row = entry(parent, 'div', '', 'unknown-line');
+      var words = entry(row, 'div', '');
+      if (part.role !== 'background') entry(words, 'strong', '未听清 · 未计入');
+      entry(words, 'div', part.text);
       if (!waiting) {
         var b = button(row, '选对菜名', function () { pick(b, null, part); });
         b.className = 'correct-name';
       }
+    }
+    var background = [];
+    unknown.forEach(function (part) {
+      if (part.role === 'background') background.push(part);
+      else unresolved(issueList, part);
     });
+    if (background.length) {
+      var details = entry(issueList, 'details', '', 'background-words');
+      entry(details, 'summary', '疑似旁人 · ' + background.length + ' 句未计入，点开核对');
+      background.forEach(function (part) { unresolved(details, part); });
+    }
     window.WcwReview.mount($('review'), till.menu, original, {
       actions:proposal.actions, unmatched:[], locked:waiting
     }, function (state) {
@@ -751,7 +847,8 @@
       proposal.actions = state.actions;
       var count = state.actions.length, sizes = $('review').querySelectorAll('.rv-missing').length;
       var now = conversation.state(), errors = now.errors.length;
-      pending = waiting ? null : state.result;
+      var choices = repeatReview(waiting);
+      pending = waiting || choices ? null : state.result;
       $('applyBtn').textContent = unknown.length && count ? '仅确认这 ' + count + ' 项' : '确认整单';
       $('applyBtn').disabled = !pending;
       $('reviewCount').textContent = count + ' 项';
@@ -761,8 +858,8 @@
       hide($('unmatchedCount'), !unknown.length);
       $('unmatchedCount').textContent = unknown.length + ' 段未计入';
       hide($('reviewInfo'), !!sizes);
-      $('reviewInfo').className = errors || (state.error && count) ? 'warn' : '';
-      $('reviewInfo').textContent = errors ? '请重试失败段' :
+      $('reviewInfo').className = errors || choices || (state.error && count) ? 'warn' : '';
+      $('reviewInfo').textContent = errors ? '请重试失败段' : choices ? choices + ' 项需核对复述' :
         state.result ? '小计 $' + state.result.subtotal.toFixed(2) : count ? state.error :
         now.waiting ? '正在识别…' : mode ? '录音中' : '没有待确认的菜';
       hide($('voiceEmpty'), !!(count || history.length || unknown.length || !voice.hidden && !$('voiceInput').hidden));

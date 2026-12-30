@@ -39,6 +39,25 @@
     return !spokenNumber.test(value) && !/\b(?:orders?|pieces?|and|with|without|extra|less|mild|no|not|light|side|plain|please|cancel|remove|change|allergy|allergic)\b/i.test(value);
   }
 
+  // Filter new learning separately from safe(), which also validates existing
+  // shared rows, offline changes and deletion requests from older registers.
+  function candidate(value) {
+    if (!safe(value)) return false;
+    var s = key(value);
+    // A phone read-back can fit the length limit even with the dish attached.
+    if (/[吗嗎吧呢]$|[你您]好|哈[喽啰囉]|稍[等候]|等一?下|等[会會]|[谢謝]{2}|再[见見]|抱歉|不好意思|[劳勞][驾駕]|^[问問]|[请請][问問說说]/.test(s)) return false;
+    if (/[对對](?:不[对對]|不起|的|了|[吗嗎吧])|[没沒][错錯]|好[的嘞了呀啊]|是(?:的|不是|[这這][样樣])|可以|行不行|就[这這]|[还還]有|[什甚][么麼]/.test(s)) return false;
+    if (/[改换換]|不是|不[对對]|[错錯]了|[说說][错錯]|[还還]是|算了|是[说說]|我的意思|[确確][认認]|重[复複来來]|再[说說念]|一遍/.test(s)) return false;
+    if (/^(?:[喂嗯哼哦噢啊哎好行是对對]+|收到|明白|知道了|[没沒](?:了|有|事|[问問][题題]))$/.test(s)) return false;
+    if (/\b(?:hi|hey|hello|bye|thanks?|ok(?:ay)?|yes|yeah|yep|yup|right|correct|sure|wait|hold|sorry|repeat|again|actually|instead|wrong|pardon|uh+|um+|hmm+)\b/i.test(value)) return false;
+    if (/thankyou|good(?:morning|afternoon|evening|bye)|howareyou|alright|gotit|soundsgood|holdon|hangon|goahead|justamoment|anythingelse|thats(?:it|all)/.test(s)) return false;
+    if (/(?:i|you)(?:mean|said)|nevermind|scratchthat|makethat|excuseme/.test(s)) return false;
+    // Ignore spacing, case and size in echoes. Keep short single words like
+    // 可可, Coco and Bonbon, even though their syllables repeat.
+    if ((s.length > 6 || /[^a-z]/i.test(value)) && /^(?:[大小]|large|small)?(.{2,})(?:[大小]|large|small)?\1+$/.test(s)) return false;
+    return true;
+  }
+
   function extract(text) {
     if (typeof text !== 'string' || /[\r\n]/.test(text)) return null;
     var value = text.trim().replace(/[。！.!]+$/, '').trim();
@@ -58,7 +77,7 @@
     value = value.replace(/\s+/g, ' ').replace(/(?:谢谢|\s+please)$/i,'').trim();
     // 水 can anchor a list, and “two lemonades” can still be corrected for
     // this order. Neither can be saved as a new name.
-    if (!parser.drinkId(value) && !genericDrink.test(key(value)) && !safe(value)) return null;
+    if (!parser.drinkId(value) && !genericDrink.test(key(value)) && !candidate(value)) return null;
     return {alias:value, qty:n, size:size};
   }
 
@@ -104,13 +123,15 @@
       return write(list().filter(function (r) { return key(r.alias) !== key(alias); }));
     }
     function learnable(alias, corrected) {
-      return safe(alias) && local.fries(alias) === alias && (corrected || (!official[key(alias)] && !local.drinkId(alias)));
+      return candidate(alias) && local.fries(alias) === alias && (corrected || (!official[key(alias)] && !local.drinkId(alias)));
     }
     // For a list, associate a correction with a short phrase only when the
     // other dishes anchor its position. Split portions, sides and edits opt out.
     function parts(text, actions) {
-      if (actions.length === 1) return [extract(text)];
-      var raw = text.split(/[，,、。；;！!？?\n]+|\band\b|和/gi).filter(function (s) { return s.trim(); });
+      // A single model row can also collapse several repeated items. Require
+      // the same unambiguous quantity and operation as for a list.
+      if (typeof text !== 'string' || /[？?]/.test(text)) return [];
+      var raw = actions.length === 1 ? [text] : text.split(/[，,、。；;！!\n]+|\band\b|和/gi).filter(function (s) { return s.trim(); });
       if (!actions.length || raw.length !== actions.length) return [];
       var uncertain = 0, result = [], seen = Object.create(null);
       for (var i=0; i<actions.length; i++) {

@@ -89,6 +89,52 @@ test('no focus allows exactly one line, stale or non-integer focus never guesses
   }
 });
 
+test('a missed dish blocks both a stale focus and the one-line fallback, until explicitly cleared', () => {
+  const single = [line('app:7')];
+  const gaps = ['一份咕噜咕噜', '一杯柠檬水', '一份鸡…'];
+  for (const gap of gaps) {
+    const missed = local.parse(menu, single, gap);
+    assert.ok(missed.unmatched.length, gap);
+    assert.deepEqual(missed.actions, []);
+    for (const text of ['那个改大的', '那个不要了', '加番茄酱', '改大', '那个', '上一道取消',
+      '盐胡椒番茄酱', '换小份', 'no salt', 'less ice', 'cancel the last one', 'make it large']) {
+      for (const [lines, target] of [[single, 0], [single, -1], [draft, 0], [draft, -1], [[line('app:7', -1)], 0]]) {
+        assert.deepEqual(focus.parse(menu, lines, target, text, true), {text, actions:[], unmatched:[text]}, text);
+      }
+    }
+  }
+  for (const text of ['那个改大的', '那个不要了', '加番茄酱']) {
+    assert.deepEqual(focus.parse(menu, single, -1, text, false).actions, [change(text, -1, single)]);
+  }
+});
+
+test('a cut in the middle of a name or instruction cannot remove or resize the last dish', () => {
+  for (const text of ['不要', '不要。', '不 要', '那个不要', '不要…', '大', '小', '大。', '小…', '那个，大']) {
+    blocked(text, 0);
+    blocked(text, -1, [draft[0]]);
+  }
+  assert.equal(change('不要盐', 0).en, 'Less Oil, No Salt');
+  assert.equal(change('那个不要了', 0).op, 'remove');
+  assert.equal(change('那个改大', 0).opt, 1);
+  assert.equal(focus.parse(menu, draft, 0, '大虾炒饭'), null);
+});
+
+test('a gap also blocks unnamed kitchen modifiers normally passed to the full parser', () => {
+  for (const text of ['再来点盐', '那个少油', '刚才那个不要葱', '椒盐', '胡椒粉另放', '去冰', '少冰',
+    'extra pepper', 'no green onions', 'no MSG', 'with ketchup on the side', 'add KETCH UP', 'add Cajun']) {
+    assert.deepEqual(focus.parse(menu, draft, 0, text, true), {text, actions:[], unmatched:[text]}, text);
+  }
+  const single = [line('app:7')];
+  for (const text of ['saltpepperketchup', 'NoSalt', '盐胡 椒番 茄 酱', 'tomatoketchup', 'extraSalt',
+    "i'd like salt", 'ketchup-on-the-side']) {
+    assert.equal(local.parse(menu, single, text).actions[0].op, 'update', text);
+    assert.deepEqual(focus.parse(menu, single, -1, text, true), {text, actions:[], unmatched:[text]}, text);
+    const phrase = '那个，' + text;
+    assert.deepEqual(focus.parse(menu, draft, 2, phrase, true),
+      {text:phrase, actions:[], unmatched:[phrase]}, phrase);
+  }
+});
+
 test('a pending menu ID can be sized, seasoned without a size, or removed', () => {
   const original = [draft[2]];
   const first = plan.append(menu, original, [], null, local.parse(menu, [], '两份薯条少油').actions, 1);
@@ -133,9 +179,13 @@ test('named dishes, explicit edits and mixed requests return null for normal ord
     '那个不要了，再来一份春卷', '五只鸡翅加番茄酱', 'one large pepper steak',
     'change the fries to large', 'cancel the shrimp roll', 'add ketchup and one Coke', '']) {
     assert.equal(focus.parse(menu, draft, 0, text), null, text);
+    assert.equal(focus.parse(menu, draft, 0, text, true), null, text);
   }
   for (const category of menu) for (const item of category.items) {
-    for (const name of [item.zh, item.en]) assert.equal(focus.parse(menu, draft, 0, name), null, name);
+    for (const name of [item.zh, item.en]) {
+      assert.equal(focus.parse(menu, draft, 0, name), null, name);
+      assert.equal(focus.parse(menu, draft, 0, name, true), null, name);
+    }
   }
 });
 

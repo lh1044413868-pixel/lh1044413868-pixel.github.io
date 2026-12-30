@@ -7,7 +7,7 @@
   function create(options) {
     var menu = options.menu, original = options.original;
     var jobs = [], history = [], sequence = 0, segment = 0;
-    var seed = {actions:[], focusKey:null, unknown:[]}, view = copy(seed);
+    var seed = {actions:[], focusKey:null, unknown:[], blocked:false, repeats:[], recent:[]}, view = copy(seed);
     var index = 0, closed = false, parsing = false, busy = false;
     function state() {
       var errors = [], waiting = 0, preview = view;
@@ -21,7 +21,7 @@
         }
       });
       return {waiting:waiting, errors:errors, actions:preview.actions, focusKey:preview.focusKey,
-        unknown:view.unknown, history:history, busy:!!(waiting || errors.length || parsing)};
+        unknown:view.unknown, blocked:view.blocked, repeats:view.repeats, history:history, busy:!!(waiting || errors.length || parsing)};
     }
     function notify() {
       if (!closed) options.onChange(state());
@@ -29,19 +29,107 @@
     function replay() {
       index = 0;
       view = copy(seed);
+      jobs.forEach(function (j) { delete j.record.data; delete j.record.deferred; });
+    }
+    function context() {
+      var ctx = plan.context(menu, original, view.actions, view.focusKey);
+      if (view.blocked) { ctx.blocked = true; ctx.focus = -1; }
+      return ctx;
+    }
+    function summary(job, result, applied, unmatched) {
+      var record = job.record;
+      if (!record.data) record.data = {actions:[], unmatched:[], text:''};
+      var data = record.data;
+      data.text += (data.text ? '，' : '') + (result.text || job.text);
+      data.actions = data.actions.concat(applied);
+      data.unmatched = data.unmatched.concat(unmatched);
+      job.audio = null;
     }
     function finish(job, result) {
       if (!result || !Array.isArray(result.actions) || !Array.isArray(result.unmatched)) throw new Error();
-      var next = plan.append(menu, original, view.actions, view.focusKey, result.actions, job.id);
+      var before = plan.snapshot(menu, original, view.actions, view.focusKey);
+      var repeats = view.repeats.slice(), recent = view.recent.slice(), focusKey = view.focusKey;
+      var actions = view.actions, applied = [], unknown = result.unmatched.slice(), last, conflict = false;
+      var role = job.part.role, now = job.created;
+      // Only recent *spoken* actions, never the committed ticket, manual taps
+      // or a distant mention. Recompute candidates in order after each retry.
+      recent = recent.filter(function (r) { return job.number === 0 ||
+        (job.number - r.number <= 4 && now - r.created <= 35000); });
+      var eligible = before.lines.map(function (line, i) {
+        return recent.some(function (r) { return r.key === before.refs[i].key; }) ? line : null;
+      });
+      function track(key) {
+        if (!key || job.manual) return;
+        recent = recent.filter(function (r) { return r.key !== key; });
+        recent.push({key:key, number:job.number, created:now, role:role || ''});
+        if (recent.length > 8) recent.shift();
+      }
+      if (result.recount) {
+        var n = result.recount, ref = before.refs[n.target], current = ref && actions[ref.index];
+        if (current && current.op === 'add' && current.id === n.id && current.qty === n.old &&
+            (n.opt < 0 || n.opt === current.opt) && n.qty >= 1 && n.qty <= 99 && n.qty % 1 === 0) {
+          actions = copy(actions);
+          current = actions[ref.index];
+          current.qty = n.qty;
+          delete current.phrase;
+          current.remember = false;
+          last = focusKey = current.key;
+          repeats = repeats.filter(function (r) { return r.key !== current.key; });
+        } else unknown.push(job.text);
+      }
+      result.actions.forEach(function (a, i) {
+        var hit = !job.manual && options.repeat && options.repeat(menu, eligible, a, job.text, role,
+          recent.length ? recent[recent.length - 1].role : '');
+        if (!hit) {
+          if (result.checkOnly) unknown.push(job.text);
+          else applied.push(a);
+          return;
+        }
+        var match = before.refs[hit.target], row = before.lines[hit.target];
+        var changed = hit.reason === 'quantity' || (row.pending && a.opt >= 0) || (!row.note && !!(a.en || a.zh));
+        conflict = conflict || changed;
+        var add = copy(a);
+        delete add.phrase;
+        add.remember = false;
+        repeats.push({id:job.id + '-' + i, key:match.key, action:add, text:job.text, role:role,
+          old:row.n, review:changed, number:job.number});
+        if (!changed) last = focusKey = match.key;
+      });
+      var next = plan.append(menu, original, actions, focusKey, applied, job.id);
+      // A size/note edit creates a new plan key for the same row. Carry
+      // its read-back card across that edit, but never across cancellation.
+      applied.forEach(function (a, i) {
+        var key = 'segment-' + job.id + '-' + i;
+        if (a.op === 'update' && (!a.id || a.id === before.lines[a.target].id) &&
+            (!a.qty || a.qty === before.lines[a.target].n)) {
+          var oldKey = before.refs[a.target].key;
+          repeats = repeats.map(function (r) {
+            if (r.key !== oldKey) return r;
+            var updated = copy(r);
+            updated.key = key;
+            return updated;
+          });
+        }
+        if (a.op !== 'remove') track(key);
+      });
+      if (last) track(last);
+      view.repeats = repeats.filter(function (r) {
+        return next.actions.some(function (a) { return a.key === r.key && a.id === r.action.id; });
+      });
+      view.recent = recent;
       view.actions = next.actions;
       view.focusKey = next.focusKey;
-      result.unmatched.forEach(function (phrase, i) {
-        view.unknown.push({key:'unknown-' + job.id + '-' + i, text:phrase,
-          single:!result.actions.length && result.unmatched.length === 1 ? job.text : ''});
+      if (unknown.length || conflict) {
+        view.blocked = true;
+        view.focusKey = null;
+      } else if (applied.length || last) {
+        view.blocked = !view.focusKey && applied.some(function (a) { return a.op === 'remove'; });
+      }
+      unknown.forEach(function (phrase, i) {
+        view.unknown.push({key:'unknown-' + job.id + '-' + i, text:phrase, role:role,
+          single:!job.part.multi && !job.part.uncertain && !result.actions.length && unknown.length === 1 ? job.text : ''});
       });
-      job.record.data = result;
-      job.record.deferred = false;
-      job.audio = null;
+      summary(job, result, applied, unknown);
     }
     function independent(job) {
       // Ordinary additions don't need another paid menu call if an earlier
@@ -66,7 +154,11 @@
         }
         pump();
       }
-      try { options.parse(job.text, ctx, job.local, received); }
+      try {
+        if (job.part.chatter || job.part.uncertain) {
+          received(null, {text:job.text, actions:[], unmatched:job.part.uncertain ? [job.text] : []});
+        } else options.parse(job.text, ctx, job.local, received, job.part);
+      }
       catch (err) { if (settled) throw err; received('ai_invalid'); }
     }
     function pump() {
@@ -76,7 +168,7 @@
         var job = jobs[index];
         if (job.error) { index++; continue; }
         if (job.uploading) break;
-        var ctx = plan.context(menu, original, view.actions, view.focusKey);
+        var ctx = context();
         var signature = JSON.stringify(ctx);
         if (!job.result || (job.signature !== signature && !independent(job))) {
           requestParse(job, ctx, signature);
@@ -97,10 +189,28 @@
     function register(audio, filename, text, local, manual) {
       var record = {id:++sequence, text:text, number:manual ? 0 : ++segment};
       var job = {id:record.id, number:record.number, record:record, audio:audio, filename:filename,
-        text:text, local:local, manual:!!manual, result:manual, error:'', uploading:false};
+        text:text, local:local, manual:!!manual, result:manual, error:'', uploading:false, part:{}, created:Date.now()};
       jobs.push(job);
       if (!manual) history.push(record);
       return job;
+    }
+    function expand(job, text, turns) {
+      job.text = job.record.text = text;
+      if (turns) job.record.turns = turns;
+      if (!options.split) return;
+      var parts = options.split(text, turns);
+      if (!parts || !parts.length || parts.length > 60) return;
+      var offset = jobs.indexOf(job);
+      parts.forEach(function (part, i) {
+        var step = job;
+        if (i) {
+          step = {id:++sequence, number:job.number, record:job.record, audio:job.audio,
+            created:job.created, local:job.local, manual:false, result:null, error:'', uploading:false};
+          jobs.splice(offset + i, 0, step);
+        }
+        step.text = part.text;
+        step.part = part;
+      });
     }
     function upload(job) {
       job.uploading = true;
@@ -111,31 +221,34 @@
         job.uploading = false;
         if (error || !result || typeof result.text !== 'string' || !result.text.trim()) {
           job.error = error || 'ai_audio';
-        } else job.record.text = job.text = result.text.trim();
+        } else expand(job, result.text.trim(), result.turns);
         pump();
       }
-      try { options.transcribe(job.audio, job.filename, received); }
+      try { options.transcribe(job.audio, job.filename, received, job.phone); }
       catch (err) { if (settled) throw err; received('network'); }
     }
     return {
       state:state,
       // Once every gap is closed, adopt any edits as the exact starting point
       // for the next round. Earlier recordings are never replayed or rebilled.
-      adopt:function (actions, focus, unknown) {
+      adopt:function (actions, focus, unknown, repeats, blocked) {
         if (closed || state().busy) return false;
-        seed = copy({actions:actions, focusKey:focus, unknown:unknown});
+        seed = copy({actions:actions, focusKey:focus, unknown:unknown, repeats:repeats || view.repeats,
+          recent:view.recent, blocked:typeof blocked === 'boolean' ? blocked : view.blocked});
         jobs = [];
         replay();
         return true;
       },
-      audio:function (blob, filename) {
+      audio:function (blob, filename, phone) {
         if (closed) return;
-        upload(register(blob, filename, '', false, null));
+        var job = register(blob, filename, '', false, null);
+        job.phone = phone;
+        upload(job);
         pump();
       },
       text:function (text, local) {
         if (closed) return;
-        register(null, '', text, local, null);
+        expand(register(null, '', text, local, null), text);
         pump();
       },
       manual:function (action) {
@@ -149,7 +262,11 @@
         job.error = '';
         job.result = null;
         if (replacement) {
-          job.record.text = job.text = replacement;
+          job.text = replacement;
+          job.part = {};
+          job.record.text = jobs.filter(function (j) { return j.record === job.record; })
+            .map(function (j) { return j.text; }).join('，');
+          delete job.record.turns;
           job.local = true;
         }
         replay();

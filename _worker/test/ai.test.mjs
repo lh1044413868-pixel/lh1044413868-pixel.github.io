@@ -175,6 +175,133 @@ test('transcription-only returns the original wording without invoking menu pars
   assert.equal(calls.length,1);
 });
 
+test('transcription hints cover bilingual kitchen vocabulary without a ticket, aliases, or speaker settings', async t => {
+  const secret = 'private kitchen note';
+  t.mock.method(globalThis,'fetch',async (url,{body})=>{
+    assert.ok(url.endsWith('/audio/transcriptions'));
+    assert.equal(body.get('model'),'gpt-transcribe');
+    assert.deepEqual(body.getAll('languages[]'),['zh','en','yue']);
+    assert.equal(body.has('language'),false);
+    assert.equal(body.has('known_speaker_names[]'),false);
+    const hints = body.getAll('keywords[]');
+    assert.ok(hints.includes('chicken wings') && hints.includes('ketchup') && hints.includes('捞面'));
+    assert.ok(hints.every(s=>s && !/[<>\r\n]/.test(s)));
+    for (const [,v] of body.entries()) assert.ok(!String(v).includes(secret));
+    return Response.json({text:'七 five，分 five'});
+  });
+  const result = await understand({key:'mock',menu,audio,lines:[{...pendingChicken,note:secret}],transcribeOnly:true});
+  assert.deepEqual(result,{text:'七 five，分 five'});
+});
+
+const beefRice = {id:'fr:4',zh:'牛炒饭',en:'Beef Fried Rice',opt:'大 Qt',n:1,note:'少油 / Less Oil'};
+
+test('an isolated option after a new dish never updates the old focus or loses the next dish', async t => {
+  const calls = mockProvider(t,'',[{...change,zh:'五个鸡翅',en:'Five wings'}]);
+  for (const [text,expected] of [
+    ['一份芥兰鸡，Combo，five chicken wings。',[['combo:0',0,1,''],['wings:0',0,5,'']]],
+    ['Two spring rolls. 一份芥兰虾。Lunch。Four chicken wings. Salt, pepper, ketchup.',
+      [['app:0',0,2,''],['combo:2',1,1,''],['wings:0',0,4,three.zh]]],
+    ['One small egg drop soup. 一份鸡捞面，特惠餐盒。One Sprite.',
+      [['soup:1',0,1,''],['meal:2',0,1,''],['drink:1',0,1,'']]]
+  ]) {
+    const result = await understand({key:'mock',menu,lines:[beefRice],focus:0,text});
+    assert.deepEqual(result.actions.map(a=>[a.id,a.opt,a.qty,a.zh]),expected);
+    assert.ok(result.actions.every(a=>a.op==='add' && a.target===-1));
+    assert.deepEqual(result.unmatched,[]);
+  }
+  assert.equal(calls.length,0);
+});
+
+test('cut-off dish or edit fragments do not change, remove, or invent a line', async t => {
+  const calls = mockProvider(t,'',[{...change,op:'remove',zh:'',en:''}]);
+  for (const text of ['套餐。','Combo.','一份套餐','午餐','十个','小','大','不要','那个不要','那个改成','cheese.']) {
+    const result = await understand({key:'mock',menu,lines:[beefRice],focus:0,text});
+    assert.deepEqual(result.actions,[],text);
+    assert.ok(result.unmatched.length,text);
+  }
+  assert.equal(calls.length,0);
+});
+
+test('a dish hidden in a note is rejected even if missing from all proposed menu rows', async t => {
+  const text = 'One beef fried rice with extra garlic. Four chicken wings. One Coke.';
+  const actions = [{...change,source:'Four chicken wings',zh:'四个鸡翅',en:'Four wings'},
+    {...add('drink:0',''),source:'One Coke'}];
+  mockProvider(t,'',actions);
+  const result = await understand({key:'mock',menu,lines:[beefRice],focus:0,text});
+  assert.deepEqual(result.actions.map(a=>[a.op,a.id]),[['add','drink:0']]);
+  assert.match(result.unmatched.join(' '),/菜名/);
+});
+
+test('unsupported names and cross-dish size quotes cannot contaminate surviving rows or their order', async t => {
+  const text = 'Two shrimp rolls. 芥兰鸡套餐。One beef fried rice. One large wonton soup.';
+  const actions = [
+    {...add('soup:0','large',1),source:'One large wonton soup'},
+    {...add('combo:5','套餐',0),source:'芥兰鸡套餐'},
+    {...add('fr:4','large',1),source:'One beef fried rice'},
+    {...add('app:3',''),qty:2,source:'Two shrimp rolls'},
+    {...add('app:0',''),source:'Two shrimp rolls'},
+    {...add('drink:1',''),source:'One Sprite'}
+  ];
+  const calls = mockProvider(t,'',actions);
+  const result = await understand({key:'mock',menu,text});
+  assert.ok(calls[0].text.format.schema.properties.actions.items.required.includes('source'));
+  assert.deepEqual(result.actions.map(a=>[a.id,a.opt,a.qty]),[['app:3',0,2],['fr:4',-1,1],['soup:0',1,1]]);
+  assert.ok(result.actions.every(a=>!('source' in a)));
+  assert.ok(result.unmatched.length);
+});
+
+test('a real repeated addition stays after the intervening dish and menu abbreviations remain valid', async t => {
+  const text = 'One Sprite. Chicken w. Broccoli combo. 再来 One Sprite. 一瓶百事可乐。';
+  const actions = [
+    {...add('drink:1',''),source:'One Sprite'},
+    {...add('combo:0','combo',0),source:'Chicken w. Broccoli combo'},
+    {...add('drink:1',''),source:'One Sprite'},
+    {...add('drink:5',''),source:'一瓶百事可乐'}
+  ];
+  mockProvider(t,'',actions);
+  const result = await understand({key:'mock',menu,text});
+  assert.deepEqual(result.actions.map(a=>a.id),actions.map(a=>a.id));
+  assert.deepEqual(result.unmatched,[]);
+});
+
+test('a clipped edit cannot cancel a named item and a failed replacement preserves a separate order', async t => {
+  const actions = [{...change,op:'remove',zh:'',en:'',source:'牛炒饭改'}];
+  mockProvider(t,'',actions);
+  const clipped = await understand({key:'mock',menu,text:'牛炒饭改。',lines:[beefRice]});
+  assert.deepEqual(clipped.actions,[]);
+  assert.ok(clipped.unmatched.length);
+  actions[0].source = '牛炒饭换成柠檬水';
+  actions.push({...add('drink:7',''),source:'柠檬水'},{...add('app:0',''),source:'一份春卷'});
+  const result = await understand({key:'mock',menu,text:'牛炒饭换成柠檬水。再来一份春卷。',lines:[beefRice]});
+  assert.deepEqual(result.actions.map(a=>a.id),['app:0']);
+  assert.ok(result.unmatched.length);
+});
+
+test('unclear new dishes block pronouns even when there is an older focus', async t => {
+  const text = 'Two shrimp rolls, one mystery item. 那个不要了。';
+  const actions = [{...add('app:3',''),qty:2,source:'Two shrimp rolls'},
+    {...change,op:'remove',source:'那个不要了',zh:'',en:''}];
+  mockProvider(t,'',actions,{actions,unmatched:['one mystery item']});
+  const result = await understand({key:'mock',menu,text,focus:0,lines:[beefRice]});
+  assert.deepEqual(result.actions.map(a=>[a.op,a.id]),[['add','app:3']]);
+  assert.ok(result.unmatched.includes('one mystery item'));
+});
+
+test('an invalid edit and an uncertain meal do not erase independent additions', async t => {
+  const text = 'One Sprite. 春卷。那个不要了。十颗水饺。One shrimp lo mein lunch. 一份模糊餐盒。';
+  const actions = [
+    {...add('drink:1',''),source:'One Sprite'},
+    {...change,op:'remove',target:5,source:'那个不要了',zh:'',en:''},
+    {...add('app:20',''),source:'十颗水饺'},
+    {...add('combo:16',''),source:'One shrimp lo mein lunch'},
+    {...add('meal:0',''),source:'一份模糊餐盒'}
+  ];
+  mockProvider(t,'',actions);
+  const result = await understand({key:'mock',menu,text,focus:0,lines:[beefRice]});
+  assert.deepEqual(result.actions.map(a=>[a.id,a.qty]),[['drink:1',1],['app:20',1],['combo:16',1]]);
+  assert.ok(result.unmatched.length);
+});
+
 test('a pending entrée can be sized and a same-name combo can be cancelled by focus', async t => {
   const lines = [pendingCombo,pendingChicken];
   const text = '那个改大的';

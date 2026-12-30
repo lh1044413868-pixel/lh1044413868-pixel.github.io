@@ -85,46 +85,105 @@
     return { write: write, wav: function () { return wave(view, pos); } };
   }
 
-  // Use 20 ms windows independent of the device's audio callback size. Hold
-  // only 300 ms before speech and keep 250 ms after the last audible frame.
+  // Estimate the background from the lower sixth of recent 20 ms windows.
+  // Recompute every 100 ms, without waiting for an initial calibration period.
+  function speechGate() {
+    var levels = [], position = 0, floor = 0, hits = 0, mask = 0;
+    var low = 0, gain = 1, filter = 0;
+    var gate = { noisy: false, voice: false, analyse: analyse };
+    function ascending(a, b) { return a - b; }
+    function analyse(samples, n) {
+      var sum = 0, power = 0, peak = 0, i, x;
+      for (i = 0; i < n; i++) {
+        x = samples[i];
+        sum += x;
+        power += x * x;
+        peak = Math.max(peak, Math.abs(x));
+      }
+      var rms = Math.sqrt(power / n), mean = sum / n;
+      // DC offsets must not raise the estimated background.
+      levels[position] = Math.sqrt(Math.max(0, power / n - mean * mean));
+      if (position % 5 === 0 || levels.length < 10) {
+        floor = levels.slice().sort(ascending)[Math.floor(levels.length / 6)];
+      }
+      position = (position + 1) % 180;
+      var threshold = Math.max(210, Math.min(3200, 2.5 * floor), 1.5 * floor);
+      var strong = rms >= threshold && peak < rms * 8;
+      // Four of seven windows reject isolated clicks and utensil impacts.
+      hits += (strong ? 1 : 0) - ((mask >> 6) & 1);
+      mask = ((mask << 1) & 127) | (strong ? 1 : 0);
+      gate.voice = strong && hits >= 4;
+      gate.noisy = floor > 210;
+
+      // In noise, roll off low rumble and lower the gaps gently. Always
+      // retain signal, including unvoiced consonants, in an open segment.
+      var targetFilter = Math.min(0.75, Math.max(0, (floor - 180) / 500));
+      var targetGain = 1 - targetFilter * Math.min(0.6, Math.max(0, 2 - rms / Math.max(1, floor)));
+      if (!filter && !targetFilter && gain === 1) return;
+      var nextGain = targetGain >= gain ? targetGain : gain + (targetGain - gain) * 0.3;
+      var step = (nextGain - gain) / n, ramp = (targetFilter - filter) / n;
+      for (i = 0; i < n; i++) {
+        x = samples[i];
+        low += 0.055 * (x - low);
+        filter += ramp;
+        gain += step;
+        samples[i] = Math.max(-32768, Math.min(32767, Math.round((x - filter * low) * gain)));
+      }
+      filter = targetFilter;
+      gain = nextGain;
+    }
+    return gate;
+  }
+
+  // In a noisy room allow more time either side of the detected vowels.
+  // Buffer the onset while distinguishing a voice from a single knock.
   function pcmSegments(sampleRate, deliver) {
-    var frame = new Int16Array(RATE / 50), used = 0, power = 0, total = 0;
+    var frame = new Int16Array(RATE / 50), used = 0, total = 0;
     var max = RATE * SEGMENT_SECONDS, view = new DataView(new ArrayBuffer(44 + max * 2));
-    var lead = [], length = 0, lastVoice = 0;
+    var lead = [], length = 0, lastVoice = 0, gate = speechGate(), noisy = false;
 
     function append(samples, n) {
       for (var i = 0; i < n; i++) view.setInt16(44 + 2 * length++, samples[i], true);
     }
     function flush(pause) {
-      var end = pause ? lastVoice + RATE / 4 : length;
+      var tail = noisy ? 1.1 * RATE : RATE / 4;
+      var end = pause ? lastVoice + tail : length;
       var blob = lastVoice ? wave(view, 44 + end * 2) : null;
+      // Only carry samples outside the previous WAV into the next onset.
+      var keep = Math.floor((length - end) / frame.length);
+      if (lead.length > keep) lead.splice(0, lead.length - keep);
       length = lastVoice = 0;
-      // At a pause the last 300 ms are outside the trimmed WAV. They may
-      // already contain the next soft consonant. Never duplicate voiced data.
-      if (!pause) lead.length = 0;
+      noisy = false;
       if (blob) deliver(blob, 'order.wav');
     }
     function commitFrame() {
       if (!used) return;
-      var audible = power >= used * 240 * 240; // RMS about -43 dBFS.
-      if (!audible) {
-        if (lead.length === 15) lead.shift();
+      gate.analyse(frame, used);
+      if (!gate.voice) {
+        if (lead.length === 48) lead.shift();
         lead.push(frame.slice(0, used));
       } else {
-        if (!length) lead.forEach(function (part) { append(part, part.length); });
+        if (!length) {
+          var first = Math.max(0, lead.length - (gate.noisy ? 48 : 18));
+          for (var i = first; i < lead.length; i++) append(lead[i], lead[i].length);
+        }
         lead.length = 0;
       }
-      if (length || audible) {
+      if (length || gate.voice) {
         append(frame, used);
-        if (audible) lastVoice = length;
+        if (gate.voice) {
+          lastVoice = length;
+          noisy = noisy || gate.noisy;
+        }
       }
-      used = power = 0;
+      used = 0;
       if (length - lastVoice >= 1.5 * RATE) flush(true);
+      // Near the hard limit, take a shorter break if one is available.
+      else if (length >= max - RATE * 2 && length - lastVoice >= 0.8 * RATE) flush(false);
       else if (length === max) flush(false);
     }
     var write = resample(sampleRate, function (sample) {
       frame[used++] = sample;
-      power += sample * sample;
       if (used === frame.length) commitFrame();
       return ++total === LIMIT * RATE;
     });
@@ -189,6 +248,19 @@
     function denied(error) {
       var blocked = error && (error.name === 'NotAllowedError' || error.name === 'SecurityError');
       finish(blocked ? '请允许此网站使用麦克风，或用键盘听写。' : '麦克风不可用，请检查设备或用键盘听写。');
+    }
+    function microphone(audio) {
+      function failed(error) {
+        if (state !== 'waiting') return;
+        // Some old WebKit builds only accept audio:true. Do not request
+        // permission again if the user denied it.
+        if (audio !== true && error &&
+            /^(TypeError|OverconstrainedError|ConstraintNotSatisfiedError|NotSupportedError)$/.test(error.name)) {
+          microphone(true);
+        } else denied(error);
+      }
+      try { win.navigator.mediaDevices.getUserMedia({ audio: audio, video: false }).then(connect, failed); }
+      catch (error) { setTimeout(function () { failed(error); }, 0); }
     }
     function cut() {
       if (state !== 'recording') return;
@@ -328,9 +400,7 @@
         }
       }
     }
-    try {
-      win.navigator.mediaDevices.getUserMedia({ audio: true, video: false }).then(connect, denied);
-    } catch (error) { setTimeout(function () { denied(error); }, 0); }
+    microphone({ noiseSuppression: true, echoCancellation: true, autoGainControl: true });
     return control;
   }
 
