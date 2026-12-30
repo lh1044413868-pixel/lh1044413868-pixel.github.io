@@ -336,9 +336,7 @@ function validate(result, dishes, lines, text) {
     }
     const [dishId, dish] = id === '' && old ? originalDish(dishes, old) || [] : [id, dishes.get(id)];
     if (!dish) invalid();
-    if (op === 'add' && /Dumplings \(\d+\)/.test(dish.en) &&
-        (sizedDumplings.test(quote) || (sizedDumplings.test(text) &&
-          !/[，,；;。!！\n]/.test(text.trim().replace(/[。.!！]+$/, ''))))) {
+    if (op === 'add' && /Dumplings \(\d+\)/.test(dish.en) && sizedDumplings.test(quote)) {
       return flag('请核对菜名和件数，饺子按8个或10个计');
     }
     if (opt >= dish.o.length) return flag('请核对' + dish.zh + '的规格');
@@ -517,6 +515,18 @@ async function parseOrder(key, menu, lines, rawText, focus) {
   const transcript = text === rawText ? {text} : {text, rawText};
   function unclear(reason) { return {...transcript,actions:[],unmatched:[reason]}; }
   if (fragment.test(normalized(text))) return unclear('菜名或修改要求不完整，请核对原话');
+  // Check a stand-alone package request before a transcription model can
+  // shorten the supporting quote and drop a size or piece count.
+  const utterance = text.trim().replace(/[。.!！]+$/, '');
+  if (sizedDumplings.test(utterance) && !/[，,；;。!！\n]/.test(utterance)) {
+    return unclear('请核对菜名和件数，饺子按8个或10个计');
+  }
+  if (/^(?:[一二两三四五六七八九十\d]+份)?(?:八|十|8|10)(?:个|颗|只|粒)(?:水|蒸|煎)饺$/.test(utterance)) {
+    const pack = local.parse(menu, [], utterance);
+    if (!pack.unmatched.length && pack.actions.length === 1 && pack.actions[0].op === 'add') {
+      return {...transcript,actions:pack.actions,unmatched:[]};
+    }
+  }
   const additions = separatedOptions(menu,text);
   if (additions) return {...transcript,actions:additions,unmatched:[]};
   const { list, dishes } = catalog(menu);

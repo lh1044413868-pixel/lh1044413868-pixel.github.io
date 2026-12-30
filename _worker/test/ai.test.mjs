@@ -554,8 +554,11 @@ test('ambiguous staples do not acquire shrimp or any other unspoken variety', as
 
 test('a spoken size is not a dumpling count even if a model only quotes the noun', async t => {
   const text = '三客小份水饺';
-  mockProvider(t,text,[{...add('app:17','',0),source:'水饺',qty:3}]);
+  const calls = mockProvider(t,text,[{...add('app:17','',0),source:'水饺',qty:3}]);
   const result = await understand({key:'mock',menu,text});
   assert.deepEqual(result.actions,[]);
   assert.ok(result.unmatched.length);
+  const counted = await understand({key:'mock',menu,text:'十个水饺。'});
+  assert.deepEqual(counted.actions.map(a=>[a.id,a.qty]),[['app:20',1]]);
+  assert.equal(calls.length,0);
 });
