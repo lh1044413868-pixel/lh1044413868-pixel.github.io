@@ -14,6 +14,37 @@
   function trimPhrase(s) {
     return s.trim().replace(/[，,。.!！\s]+$/, '').replace(/^(?:好[的]?|okay|ok)[，,\s]+/i, '').trim();
   }
+  // A likely mishearing is a question, not a billable order. Restrict the
+  // shortcuts to complete utterances so they cannot consume a second item.
+  function suggestion(text) {
+    var s = trimPhrase(text).toLowerCase().replace(/[-\s]+/g, ' ');
+    if (/^(?:fun|fen|fan|分) ?(?:fai|fy|fry|fries|five)$/.test(s) && !/^分 ?five$/.test(s)) return 'fries';
+    if (/^cheese (?:fire|flies|price|prize)$/.test(s)) return 'cheese';
+    if (/^cheese (?:fire|five|5|fry|fries|flies|fai)(?: and)? (?:chicken )?wings?$/.test(s)) return 'wings';
+    return '';
+  }
+  function packWings(menu, ctx, clean, input) {
+    var line = ctx.lines[ctx.focus], value = clean.toLowerCase();
+    if (!line || line.id !== 'wings:0' ||
+        !/^(?:(?:那个|这个|刚才的)?(?:改成|改为|换成|换为|要)?(?:鸡翅)?拼盘|(?:改成|换成)?配(?:炒饭|薯条|捞面|[鸡牛虾]|叉烧)|(?:(?:make (?:that|it)|change (?:it )?to) )?(?:a )?platter\b|with (?:fries|french fries|(?:[\w]+ )?(?:fried rice|lo mein))$)/.test(value)) return;
+    var uncertain = {text:input,actions:[],unmatched:[input]};
+    if (ctx.blocked || !ctx.canRepack || line.n !== 4) return uncertain;
+    var tail = value.replace(/^.*?(?:拼盘|\bplatter\b)\s*/, '');
+    var a = {op:'update', id:'platter:0', target:ctx.focus, qty:0, opt:-1, zh:'', en:'', wingPack:true};
+    var dish = menu.filter(function (c) { return c.id === 'platter'; })[0];
+    if (!dish || !dish.items[0] || !/\(4\)$/.test(dish.items[0].en)) return uncertain;
+    if (tail) {
+      var pending = {id:a.id,zh:dish.items[0].zh,en:dish.items[0].en,pending:true,opt:'',n:1,note:''};
+      var side = focus.parse(menu,[pending],0,tail);
+      if (!side || side.actions.length !== 1 || side.actions[0].opt < 0 ||
+          !/配/.test(dish.items[0].o[side.actions[0].opt].l)) return uncertain;
+      a.opt = side.actions[0].opt;
+    }
+    var note = (line.note || '').split(' / ');
+    if (note.length === 1 && !/[\u3400-\u9fff]/.test(note[0])) a.en = note[0];
+    else { a.zh = note[0]; a.en = note.slice(1).join(' / '); }
+    return {text:input,actions:[a],unmatched:[]};
+  }
   function split(text, turns) {
     var segments = [], multi = turns && turns.length > 1;
     (turns && turns.length ? turns : [{text:text,role:''}]).forEach(function (turn) {
@@ -54,6 +85,8 @@
   }
   function parse(menu, ctx, input) {
     var clean = trimPhrase(input);
+    var pack = packWings(menu,ctx,clean,input);
+    if (pack) return pack;
     // Size choices and cheese toppings are inconsistent with packaged
     // dumpling counts. Don't silently sell either item when ASR confuses them.
     if (/[水蒸煎]饺|dumplings?/i.test(clean) && /(?:加|配|with|add|plus)\s*(?:cheese|芝士|起司|奶酪)/i.test(clean)) {
@@ -106,7 +139,7 @@
       (line.id === 'wings:0' && /鸡翅|chicken wings?/.test(words)) ||
       (/^drink:/.test(line.id) && line.id === local.drinkId(text.replace(/取消|删除|不要了|去冰|少冰/g, ''))));
   }
-  var api = {split:split, parse:parse, namesTarget:namesTarget};
+  var api = {split:split, parse:parse, namesTarget:namesTarget, suggestion:suggestion};
   if (common) module.exports = api;
   else window.WcwDialogue = api;
 })();

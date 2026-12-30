@@ -18,6 +18,9 @@
 .wp-names{flex:1;margin-right:10px}
 .wp-zh{display:block;font-size:18px}
 .wp-en,.wp-category{display:block;font-size:14px;color:var(--mute)}
+.wp-platter,.wp-each{display:inline-block;padding:2px 6px;border-radius:6px;font-weight:700}
+.wp-platter{color:var(--g);background:var(--soft)}
+.wp-each{color:#834503;background:#fff5de}
 .wp-en,.wp-price{margin-top:3px}
 .wp-meta{flex:none;max-width:45%;text-align:right}
 .wp-price,.wp-current{display:block;color:var(--g)}

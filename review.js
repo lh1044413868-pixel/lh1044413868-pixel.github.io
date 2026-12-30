@@ -103,7 +103,11 @@
       var old = !adding && typeof a.target === 'number' ? lines[a.target] : null;
       var item = removing ? old : lookup(menu, a.id, old);
       var row = node(container, 'div', 'item');
-      var baseClass = 'rv-item' + (removing ? ' rv-remove' : '') + (locked ? ' rv-locked' : '');
+      var platter = !removing && (/^platter:/.test(a.id) || (!a.id && menu.some(function (category) {
+        return category.id === 'platter' && category.items.indexOf(item) >= 0;
+      })));
+      var baseClass = 'rv-item' + (removing ? ' rv-remove' : '') + (locked ? ' rv-locked' : '') +
+        (platter ? ' rv-platter' : '');
       row.className = baseClass;
       var head = node(row, 'div', 'head');
       if (mixed) node(head, 'span', 'tag', adding ? '新增' : removing ? '取消' : '修改');
@@ -137,7 +141,8 @@
         return old && item.en === old.en && item.zh === old.zh && o.l === old.opt ? old.p : o.p;
       }
       function optionText(o) {
-        return (o.l ? o.l + ' ' : '') + money(price(o));
+        var prefix = platter && !/^单点/.test(o.l) ? '拼盘 · ' : '';
+        return prefix + (o.l ? o.l + ' ' : '') + money(price(o));
       }
       // Mirror only the engine's unambiguous defaults. Never guess a size.
       if (!removing && (a.opt === -1 || a.opt == null)) {
@@ -149,7 +154,8 @@
 
       if (locked) {
         var chosen = !removing && item.o[a.opt];
-        options.textContent = removing ? '取消' : chosen ? optionText(chosen) + '/份' : '待选规格';
+        options.textContent = removing ? '取消' : chosen ? optionText(chosen) + '/份' :
+          platter ? '已识别 · 停止后选拼盘配餐' : '已识别 · 停止后选规格';
       } else if (removing) {
         options.textContent = '取消份数';
       } else if (item.o.length === 1) {
@@ -162,10 +168,13 @@
             updateOptions(item.o[a.opt]);
           });
           toggle.setAttribute('aria-controls', options.id);
-          node(row, 'span', 'prompt', '请选择规格');
+          node(row, 'span', 'prompt', platter ? '拼盘 · 请选择配餐' : '请选择规格');
         }
         item.o.forEach(function (o, i) {
           var choice = button(options, 'opt', o.l, function () { choose(i); });
+          // Display sides first in the grid while preserving the original menu
+          // index for selection, pricing and correction of existing rows.
+          if (platter) choice.className += /^单点/.test(o.l) ? ' rv-plain' : ' rv-side';
           node(choice, 'span', 'unit', ' ' + money(price(o)));
           choices.push(choice);
         });

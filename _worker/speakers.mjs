@@ -17,6 +17,7 @@ const instructions = [
   'A narrow-band or distant telephone voice placing or changing an order may be customer. A near, clearer voice reading back, translating or checking the order may be staff. Consider the acoustics and dialogue, not a particular language or accent. A lone turn is possible. When unsure use unknown. No identification of people.',
   'Focus on the two people ordering. Ignore faint babble, greetings from other tables, room noise and music. Only mark clearly audible unrelated off-mic speech as background. Use simplified characters for Chinese. Return an empty list for silence. Use [听不清] only for a missed part of a foreground order.',
   'Distinguish generic soda or soft drinks (汽水) from a named brand like Coke, Sprite, Mountain Dew, Canada Dry or Pepsi. Preserve the count and ice instructions, and never invent a brand.',
+  'If audible, keep “cheese fry” or “cheese fries” together as spoken. Distinguish them from French fries and cheese steak. Never fill silence from examples.',
   'Listen closely for food vs similarly pronounced numbers, dishes, drinks, salt, pepper, ketchup and sizes. Never supply any of these words unless spoken.'
 ].join('\n');
 

@@ -113,6 +113,65 @@
       .replace(/[\s&+]/g, '');
   }
 
+  // Only restore a pause inside a complete dish name. In particular, a
+  // mozzarella cheese order followed by fries is still two separate items.
+  var cheeseFirst = /^(?:chees[ey]|芝士|起司|奶酪)\s*(?:(?:french\s+)?fr(?:ies|ys?)\b|薯[条條])/i;
+  var cheeseLast = /^(?:(?:french\s+)?fr(?:ies|ys?)\b|薯[条條])\s*(?:with\b|w\.?|add\b|plus\b|加上?|配)\s*(?:cheese\b|芝士|起司|奶酪)/i;
+  function fryBody(value) {
+    return value.replace(/^(?:(?:please|add|an?|i['’]d like)\s+|再来|再加|我要|来|请)+/i, '').trim()
+      .replace(number, '').replace(/^(?:large\b|small\b|[大小]份?)\s*/i, '');
+  }
+  function fryName(value) {
+    var dish = fryBody(value);
+    var match = cheeseFirst.exec(dish) || cheeseLast.exec(dish);
+    if (!match) return false;
+    var rest = dish.slice(match[0].length).trim();
+    return !rest || /^(?:please|谢谢|large|small|[大小]份?)$/i.test(rest) || note(rest);
+  }
+
+  function joinFries(text, parts) {
+    var out = [];
+    for (var i = 0; i < parts.length; i++) {
+      var first = parts[i], value = first.value;
+      out.push(first);
+      // Keep an existing trailing size on the preceding dish. A new
+      // sentence such as "Large, cheese fries" can start with its size.
+      if (i && !first.hard && /^(?:large|small|[大小]份?)$/i.test(value)) continue;
+      if (fryName(value)) continue;
+      // Bounded look-ahead also handles "one large, cheese, fries" before
+      // the general portion guard sees "one large" as a split serving.
+      for (var j = i + 1; j < parts.length && j <= i + 3; j++) {
+        if (parts[j].hard && parts[j].start != null &&
+            /[\r\n;；!?！？]/.test(text.slice(parts[j - 1].end, parts[j].start))) break;
+        value += ' ' + parts[j].value;
+        if (!fryName(value)) continue;
+        first.value = value;
+        i = j;
+        break;
+      }
+    }
+    return out;
+  }
+
+  // The price-changing shorthand "fries, cheese" is local to one clause.
+  // Never use it for a side, a separate sentence, or the beginning of the
+  // next dish ("cheese, steak roll" or "cheese fries").
+  function trailingCheese(previous, part, next) {
+    if (!previous || part.hard || !/^cheese$/i.test(part.value)) return false;
+    if (next && !next.hard && !number.test(next.value) && !note(next.value)) return false;
+    return /^(?:(?:french\s+)?fries|薯[条條])$/i.test(fryBody(previous));
+  }
+
+  function platterSuffix(previous, part) {
+    if (part.hard) return false;
+    if (/(?:拼[盘盤]|\bplatters?)$/i.test(previous)) {
+      return /^(?:(?:搭配|带)\s*(?:薯条|(?:鸡|虾|叉烧|牛)?(?:炒饭|捞面))|w\.\s*(?:(?:french\s+)?fries|(?:(?:shrimp|chicken|beef|pork)\s+)?(?:fried rice|lo mein)))$/i.test(part.value);
+    }
+    if (!/^(?:拼[盘盤](?:\s*配.+)?|platters?(?:\s+with\s+.+)?)$/i.test(part.value)) return false;
+    // Do not reclassify a spoken piece count ("five chicken wings").
+    return /^(?:(?:[一二两三四五六七八九十\d]+份)?炸?鸡翅|(?:fried\s+)?chicken\s+wings?)$/i.test(previous);
+  }
+
   function portions(value) {
     value = value.replace(/^(?:and\s+|和|还有)\s*/i, '');
     var count = number.exec(value);
@@ -160,6 +219,7 @@
     // These commas and decimal points carry meaning.
     if (/\bvalue\s*#?\s*\d+\s*[:：]|\d\.\d|\d[,，]\d{3}|(?:^|\s)\.\d/i.test(text)) return [text];
     var parts = sodaParts(text, protectFlavors(tokens(text))), result = [], lastWasNote = false;
+    if (parts.length > 1 && /chees[ey]|芝士|起司|奶酪/i.test(text)) parts = joinFries(text, parts);
     if (parts.some(function (p, i) {
       // A stand-alone answer to a size question must not pull a whole
       // paragraph into the same scope as a split portion.
@@ -195,8 +255,11 @@
         continue;
       }
       var isNote = note(value);
-      if (result.length && !/[?？]$/.test(result[result.length - 1]) &&
-          (suffix.test(value) || isNote && (!parts[i].hard || lastWasNote))) {
+      var previous = result[result.length - 1];
+      if (trailingCheese(previous, parts[i], next)) {
+        result[result.length - 1] += ' with ' + value;
+      } else if (previous && !/[?？]$/.test(previous) &&
+          (suffix.test(value) || platterSuffix(previous, parts[i]) || isNote && (!parts[i].hard || lastWasNote))) {
         result[result.length - 1] += ' ' + value;
       } else {
         result.push(value);

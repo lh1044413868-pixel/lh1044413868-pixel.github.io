@@ -19,7 +19,7 @@
         if (line.zh !== item.zh || line.en !== item.en) return;
         if (!line.pending && !item.o.some(function (o) { return o.l === line.opt; })) return;
         if (found) ambiguous = true;
-        found = {item:item, drink:category.id === 'drink'};
+        found = {id:category.id + ':' + i, item:item, drink:category.id === 'drink'};
       });
     });
     if (!ambiguous) return found;
@@ -34,6 +34,85 @@
       if (label.split(' ')[0] === size) matches.push(i);
     });
     return matches.length === 1 ? matches[0] : -1;
+  }
+
+  // Cheese changes the menu price. Use a real dish or side, never a free
+  // note, and require an explicit focus even on an otherwise empty ticket.
+  function cheeseChange(menu, line, target, side) {
+    var current = identify(menu, line);
+    if (!current) return;
+    var id = current.id, opt = -1;
+    if (side) {
+      if (!line.pending || !/^kids:/.test(id)) return;
+      current.item.o.forEach(function (o, i) {
+        if (/^配芝士薯条(?:\s|$)/.test(o.l)) opt = i;
+      });
+      if (opt < 0) return;
+    } else {
+      if (id !== 'app:7' || current.item.en !== 'French Fries') return;
+      var category = menu.filter(function (c) { return c.id === 'app'; })[0];
+      var cheese = category.items[8];
+      if (!cheese || cheese.en !== 'Cheese Fries') return;
+      id = 'app:8';
+      if (!line.pending) {
+        opt = cheese.o.map(function (o) { return o.l; }).indexOf(line.opt);
+        if (opt < 0) return;
+      }
+    }
+    return updateLine(line, target, id, opt);
+  }
+
+  // Replacing a dish clears its old action fields in the plan. Preserve
+  // the original kitchen instructions explicitly, including single-language notes.
+  function updateLine(line, target, id, opt) {
+    var note = line.note || '', slash = note.indexOf(' / ');
+    var a = {op:'update', target:target, id:id, opt:opt, qty:0, zh:'', en:''};
+    if (slash > 0) {
+      a.zh = note.slice(0, slash);
+      a.en = note.slice(slash + 3);
+    } else if (/[\u3400-\u9fff]/.test(note)) a.zh = note;
+    else a.en = note;
+    return a;
+  }
+
+  function sideKey(s) {
+    return s.toLowerCase().replace(/[\s.]/g, '').replace(/^frenchfries$|^ff$/, 'fries')
+      .replace(/^分five$/, '薯条').replace(/^roastpork/, 'pork')
+      .replace(/^(鸡|牛)肉/, '$1').replace(/^虾仁/, '虾');
+  }
+
+  // Side indices differ between single-size platters, sized platters and
+  // skewers. Match the complete option printed for this particular dish.
+  function platterChange(menu, lines, target, value, unresolved, blocked) {
+    if (!Array.isArray(lines) || !lines.length) return;
+    var line = typeof target === 'number' && target % 1 === 0 && lines[target];
+    if (line && line.id && !/^platter:/.test(line.id)) return;
+    var prefix = /^(?:(?:(?:改|换|变)[成为]?|要)?\s*(?:拼盘)?\s*(?:搭配|配上?)|(?:(?:change|switch|make)\s+(?:to\s+)?)?(?:a\s+)?(?:platter\s+)?with\s+)\s*/.exec(value);
+    if (!prefix && (!line || !line.pending)) return;
+    if (/(?:再加|再来|再要|另加|另外|\b(?:another|plus|add)\b)/.test(value)) return;
+    var side = prefix ? value.slice(prefix[0].length) : value;
+    // Leave "with ketchup" and similar modifiers to the seasoning parser.
+    if (prefix && side && !stripOtherModifiers(side).replace(enWords, '').replace(zhWords, '')
+        .replace(/[\s,，、。.!！?？&+]/g, '')) return;
+    if (!line) {
+      if (lines.some(function (l) { return l && /^platter:/.test(l.id); })) return unresolved;
+      return;
+    }
+    var current = identify(menu, line);
+    if (!current || !/^platter:/.test(current.id)) return;
+    var key = sideKey(side), matches = [];
+    current.item.o.forEach(function (o, i) {
+      var label = /^(?:\d+\s*串)?配(\S+)(?:\s+(.+))?$/.exec(o.l);
+      if (!label) return;
+      var en = label[2] || '';
+      var full = en.replace('F.R.', 'Fried Rice').replace('L.M.', 'Lo Mein');
+      if (key && (key === sideKey(label[1]) || key === sideKey(en) || key === sideKey(full))) matches.push(i);
+    });
+    // A bare dish after an unfinished platter could be a separate order.
+    // Let the cashier decide. An explicit extra still goes to the main parser.
+    if (!prefix) return matches.length ? unresolved : null;
+    if (blocked || matches.length !== 1) return unresolved;
+    return {text:unresolved.text, actions:[updateLine(line, target, current.id, matches[0])], unmatched:[]};
   }
 
   var reference = /(?:把|给)?(?:刚才|刚刚|刚点的|刚才点的)?(?:(?:这|那|上|前|最后)一?[个份道项盘碗杯瓶]|它)菜?|\b(?:(?:to|on|for|from)\s+)?(?:(?:(?:the\s+)?(?:last|previous)|that|this)(?:\s+(?:one|item|dish|order))?|it)\b/g;
@@ -77,6 +156,16 @@
     value = value.replace(reference, function () { references++; return ' '; })
       .replace(/^[\s,，、]+|[\s,，、]+$/g, '');
     var unresolved = {text:text, actions:[], unmatched:[text]};
+    var cheeseSide = /^(?:配\s*(?:芝士薯[条條]|cheese\s+fries|七\s*five)|with\s+cheese\s+fries)$/.test(value);
+    if (cheeseSide || /^(?:(?:with|add)\s+cheese|加上?\s*(?:芝士|cheese|奶酪|起司))$/.test(value)) {
+      if (blocked || references > 1 || !Array.isArray(lines) || typeof focus !== 'number' ||
+          focus % 1 !== 0 || focus < 0 || focus >= lines.length) return unresolved;
+      var changed = cheeseChange(menu, lines[focus], focus, cheeseSide);
+      return changed ? {text:text, actions:[changed], unmatched:[]} : unresolved;
+    }
+    if (/^(?:cheese|芝士)$/.test(value)) return unresolved;
+    var platter = platterChange(menu, lines, focus, value, unresolved, blocked || references > 1);
+    if (platter) return platter;
     var answer = /^(?:一|1)(?:个|份|碗)([大小]的)$/.exec(value);
     if (answer) {
       if (blocked || !lines || !lines[focus] || !lines[focus].pending || lines[focus].n !== 1) return unresolved;

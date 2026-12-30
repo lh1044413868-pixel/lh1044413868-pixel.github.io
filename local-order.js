@@ -79,6 +79,17 @@
     });
   }
 
+  // Match the whole dish after removing known notes. A side on a kids' meal
+  // or platter must never turn into a standalone order of cheese fries.
+  function cheeseFriesOrder(s) {
+    var dish = s.replace(/^(?:iwant|iwouldlike|idlike|illhave|giveme|letmeget|(?:can|could|may)i(?:get|have))(?:please)?/, '');
+    var m = /^(\d+|an?)?([大小])?(orders?of)?(cheesefries[大小]?|[大小]cheesefries)$/.exec(dish);
+    if (!m || (!m[1] && m[3] === 'ordersof') || (m[2] && /[大小]/.test(m[4]))) return s;
+    var count = m[1] || (m[3] ? '1' : '');
+    // The usual quantity parser expects “two orders of large ...”.
+    return (/^an?$/.test(count) ? '1' : count) + (m[3] || '') + (m[2] || '') + m[4];
+  }
+
   function numberWords(s) {
     return s.toLowerCase().replace(single, function (n) { return String(numbers.indexOf(n)); });
   }
@@ -519,6 +530,8 @@
           found.unshift(m);
         }
       } while (m);
+      if (s.indexOf('cheesefries') !== -1 && !map[s] && personal[s] === undefined &&
+          personal[quantity(s).rest] === undefined) s = cheeseFriesOrder(s);
       if (/^[杯瓶罐听](?!装)/.test(s) && drinks[s.slice(1)]) s = '1' + s;
       var q = quantity(s.replace(/^(?:其中|另外|另)/, ''));
       if (map[s] || personal[s]) q = {rest:s, qty:0, unit:''}; // 四季、三样 are dish names.
@@ -588,7 +601,8 @@
     }
     // A value meal can include several commas in its printed name.
     var spoken = restarts(fries(text))
-      .replace(/(?:[\s.,，。!！]+(?:and\s+)?(?:that['’]?s (?:it|all)|thanks?|thank you|就这些|就这样))+[\s.,，。!！]*$/i, '');
+      .replace(/(?:[\s.,，。!！]+(?:and\s+)?(?:that['’]?s (?:it|all)|thanks?|thank you|就这些|就这样))+[\s.,，。!！]*$/i, '')
+      .replace(/(\bcheese fries\b[^,，。;；!?！？\r\n]*)(?:[,，][ \t]*|[ \t])please[.!?。！？\s]*$/i, '$1');
     var full = key(spoken), limited = /糖|零度|健怡|\b(?:diet|zero|sugar)\b/i.test(spoken);
     if (map[full] || map[quantity(full).rest]) clause(spoken);
     else if (unclearScope.test(full)) unknown(text);

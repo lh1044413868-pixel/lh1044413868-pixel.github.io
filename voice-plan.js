@@ -75,7 +75,11 @@
   }
   function context(menu, original, actions, focusKey) {
     var view = snapshot(menu, original, actions, focusKey);
-    return {lines:view.lines, focus:view.focus};
+    var ctx = {lines:view.lines, focus:view.focus};
+    if (view.focus >= 0 && view.lines[view.focus].id === 'wings:0' && view.refs[view.focus].source === -1) {
+      ctx.canRepack = true;
+    }
+    return ctx;
   }
 
   function append(menu, original, actions, focusKey, incoming, segmentId) {
@@ -124,6 +128,10 @@
       next.target = ref.source;
       next.qty = n;
       next.id = a.id || before.id;
+      if (before.id === 'wings:0' && next.id === 'platter:0') {
+        check(a.wingPack === true && n === 4 && before.n === 4 && ref.source === -1);
+        next.qty = 1;
+      }
       var dish = item(menu, next.id);
       check(dish);
       next.opt = a.opt;

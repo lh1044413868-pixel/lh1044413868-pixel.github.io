@@ -6,6 +6,7 @@
 !staff.js
 !till.js
 !local-order.js
+!voice-platter.js
 !order-engine.js
 !recorder.js
 !voice-limits.js

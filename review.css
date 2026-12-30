@@ -36,6 +36,10 @@
 .rv-needs-size .rv-prompt{display:block}
 .rv-many{grid-column:1/-1;grid-row:3}
 .rv-many .rv-opt{padding:6px 4px}
+.rv-platter .rv-prompt{font-size:16px;font-weight:700}
+.rv-platter .rv-plain{order:1;grid-column:1/-1}
+.rv-platter .rv-plain:not([aria-pressed=true]){color:#45564b;background:#f8faf7;border-color:#cdd7cf}
+.rv-platter .rv-plain .rv-unit{display:inline;margin-left:6px}
 .rv-step{grid-column:2/-1;grid-row:2;justify-self:end;margin-top:6px}
 .rv-minus,.rv-plus{width:44px;background:#eef3ef;color:var(--g);font-size:22px;font-weight:700}
 .rv-step button:disabled{opacity:.44}

@@ -11,20 +11,38 @@
 
   function nativeType() {
     var Recorder = win.MediaRecorder;
-    if (!Recorder) return null;
+    if (typeof Recorder !== 'function') return null;
     if (!Recorder.isTypeSupported) return ''; // Let early Safari use its default.
     var types = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'];
     for (var i = 0; i < types.length; i++) {
-      if (Recorder.isTypeSupported(types[i])) return types[i];
+      try { if (Recorder.isTypeSupported(types[i])) return types[i]; }
+      catch (ignore) {}
     }
     return null;
   }
 
-  function supported() {
-    var media = win.navigator.mediaDevices;
-    return !!(win.isSecureContext !== false && media && media.getUserMedia &&
-      (nativeType() !== null || win.AudioContext || win.webkitAudioContext));
+  function microphoneApi() {
+    var nav = win.navigator || {}, media = nav.mediaDevices;
+    if (media && typeof media.getUserMedia === 'function') return { owner: media, get: media.getUserMedia };
+    var get = typeof nav.webkitGetUserMedia === 'function' ? nav.webkitGetUserMedia : nav.getUserMedia;
+    if (typeof get === 'function') return { owner: nav, get: get, legacy: true };
   }
+
+  function audioContext() {
+    if (typeof win.AudioContext === 'function') return win.AudioContext;
+    if (typeof win.webkitAudioContext === 'function') return win.webkitAudioContext;
+  }
+
+  // Pure capability checks. Never request access until the user's tap.
+  function missing() {
+    var loc = win.location;
+    if (win.isSecureContext === false || (win.isSecureContext == null && loc && loc.protocol === 'http:' &&
+        !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(loc.hostname))) return 'insecure';
+    if (!microphoneApi()) return 'media';
+    if (!audioContext() && nativeType() === null) return 'context';
+    return '';
+  }
+  function supported() { return missing() === ''; }
 
   function release(stream) {
     if (stream) stream.getTracks().forEach(function (track) {
@@ -195,19 +213,35 @@
 
   function capture(callbacks, split) {
     var state = 'waiting', timer, stream, context, source, processor, pcm;
+    var firstFrame, awaitingFrame = false, inputApi;
     var active, pending = [], cutTimer, stopError, cancelled = false, doc = win.document;
     var control = { stop: stop, cancel: function () { cancelled = true; finish(); } };
     if (split) control.cut = cut;
 
+    function wakeContext() {
+      if (!context || !context.resume || context.state === 'running') return;
+      // Old WebKit can reject resume before permission is granted. A second
+      // attempt after connection is safe. The first audio frame proves success.
+      try {
+        var result = context.resume();
+        if (result && result.catch) result.catch(function () {});
+      } catch (ignore) {}
+    }
     function releasePcm() {
+      clearTimeout(firstFrame);
+      awaitingFrame = false;
       if (processor) {
         processor.onaudioprocess = null;
-        processor.disconnect();
+        try { processor.disconnect(); } catch (ignore) {}
       }
-      if (source) source.disconnect();
+      if (source) {
+        try { source.disconnect(); } catch (ignore) {}
+      }
       if (context && context.close) {
-        var closing = context.close();
-        if (closing) closing.catch(function () {});
+        try {
+          var closing = context.close();
+          if (closing && closing.catch) closing.catch(function () {});
+        } catch (ignore) {}
       }
       context = processor = source = pcm = null;
     }
@@ -246,7 +280,7 @@
     }
     function visibility() { if (doc.hidden) interrupt(); }
     function denied(error) {
-      var blocked = error && (error.name === 'NotAllowedError' || error.name === 'SecurityError');
+      var blocked = error && /^(NotAllowedError|PermissionDeniedError|SecurityError)$/.test(error.name);
       finish(blocked ? '请允许此网站使用麦克风，或用键盘听写。' : '麦克风不可用，请检查设备或用键盘听写。');
     }
     function microphone(audio) {
@@ -259,7 +293,11 @@
           microphone(true);
         } else denied(error);
       }
-      try { win.navigator.mediaDevices.getUserMedia({ audio: audio, video: false }).then(connect, failed); }
+      try {
+        var constraints = { audio: audio, video: false };
+        if (inputApi.legacy) inputApi.get.call(inputApi.owner, constraints, connect, failed);
+        else inputApi.get.call(inputApi.owner, constraints).then(connect, failed);
+      }
       catch (error) { setTimeout(function () { failed(error); }, 0); }
     }
     function cut() {
@@ -353,6 +391,11 @@
       source = context.createMediaStreamSource(stream);
       processor = context.createScriptProcessor(split ? 2048 : 4096, 1, 1);
       processor.onaudioprocess = function (event) {
+        if (awaitingFrame) {
+          awaitingFrame = false;
+          clearTimeout(firstFrame);
+          if (state === 'waiting') ready();
+        }
         if (state === 'recording' && pcm.write(event.inputBuffer.getChannelData(0))) stop();
       };
       source.connect(processor);
@@ -373,6 +416,14 @@
         }
         if (!context) recordNative();
       } catch (error) { return finish(UNSUPPORTED); }
+      if (context) {
+        awaitingFrame = true;
+        firstFrame = setTimeout(function () {
+          if (awaitingFrame) finish('麦克风已连接，但没有收到音频。请重试或使用键盘听写。');
+        }, 4000);
+        wakeContext();
+        if (context.state === 'suspended' || context.state === 'interrupted') return;
+      }
       ready();
     }
 
@@ -382,16 +433,14 @@
     }
     win.addEventListener('pagehide', interrupt);
     doc.addEventListener('visibilitychange', visibility);
-    timer = setTimeout(function () { finish('麦克风未就绪，请检查录音权限后重试。'); }, 30000);
-    var type = nativeType(), Audio = win.AudioContext || win.webkitAudioContext;
+    timer = setTimeout(function () { finish('麦克风未就绪，请检查录音权限后重试。'); }, 10000);
+    inputApi = microphoneApi();
+    var type = nativeType(), Audio = audioContext();
     // iOS requires this inside the original tap, before asynchronous permission.
     if (Audio && (split || type === null)) {
       try {
         context = new Audio();
-        if (context.resume) {
-          var resuming = context.resume();
-          if (resuming) resuming.catch(function () { if (context) interrupt(); });
-        }
+        wakeContext();
       } catch (error) {
         releasePcm();
         if (type === null) {
@@ -400,11 +449,12 @@
         }
       }
     }
-    microphone({ noiseSuppression: true, echoCancellation: true, autoGainControl: true });
+    microphone(inputApi.legacy ? true : { noiseSuppression: true, echoCancellation: true, autoGainControl: true });
     return control;
   }
 
   win.WcwRecorder = {
+    missing: missing,
     supported: supported,
     start: function (callbacks) { return capture(callbacks, false); },
     continuous: function (callbacks) { return capture(callbacks, true); }

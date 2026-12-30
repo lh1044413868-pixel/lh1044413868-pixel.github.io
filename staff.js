@@ -8,7 +8,8 @@
   var book, sync, proposal, retryId;
   var requests = [], history = [], learning = [], dismissed = [];
   var phone = false, lastCut = -Infinity, lastStop = -Infinity;
-  var splitSoda = {};
+  var splitSoda = {}, recoveryOpen = null, playing, hintStep = {};
+  var fileCheck, selecting;
   var roles = {customer:'可能是客人', staff:'可能是店员', background:'疑似旁人', unknown:'未分清'};
   var pin = $('staffPin');
   var text = $('voiceText');
@@ -52,6 +53,7 @@
       else callback(xhr.status === 401 && route !== 'login' ? 'expired' : (body && body.error) || 'unavailable', body);
     };
     xhr.onerror = function () { callback('network'); };
+    if (route === 'order') xhr.onabort = xhr.onerror;
     xhr.ontimeout = function () { callback(route === 'order' ? 'ai_timeout' : 'network'); };
     xhr.send(form ? data : JSON.stringify(data));
     return xhr;
@@ -303,6 +305,11 @@
   }
   function closeVoice() {
     var focus = !voice.hidden && session;
+    if (fileCheck) fileCheck();
+    selecting = null;
+    stopClip();
+    recoveryOpen = null;
+    hintStep = {};
     if (conversation) conversation.close();
     conversation = null;
     clearInterval(clock);
@@ -372,7 +379,13 @@
     if (direct) { done(null, direct); return; }
     var clean = window.WcwSpoken.normalize(input);
     var ref = window.WcwFocus.parse(till.menu, ctx.lines, ctx.focus, clean, ctx.blocked);
+    var platter = !ref && window.WcwPlatter && window.WcwPlatter.parse(till.menu, ctx, clean);
+    if (platter) { done(null, platter); return; }
     var learned = !ref && book.resolve(clean, ctx.lines);
+    if (!ref && !learned && dialogue.suggestion(input)) {
+      done(null, {text:input, actions:[], unmatched:[input]});
+      return;
+    }
     var local = ref || learned || window.WcwLocal.parse(till.menu, ctx.lines, clean);
     function prepare(data, preferred) {
       if (!data || !Array.isArray(data.actions) || !Array.isArray(data.unmatched)) {
@@ -383,6 +396,7 @@
       // quantity. Model output is always scoped to validated plan actions.
       delete data.recount;
       delete data.soda;
+      data.actions.forEach(function (a) { delete a.wingPack; });
       if (ctx.blocked && data.actions.some(function (a) {
         return a.op !== 'add' && !dialogue.namesTarget(input, ctx.lines[a.target]);
       })) {
@@ -427,18 +441,109 @@
     $('voiceHint').textContent = phoneHint();
   };
   function duration(s) { return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2); }
+  function micProblem() {
+    var r = window.WcwRecorder;
+    if (!r || !r.supported || !r.continuous) return 'script';
+    return r.supported() ? '' : r.missing ? r.missing() : 'media';
+  }
+  function micHelp(reason) {
+    var home = window.navigator.standalone === true;
+    var safari = reason && reason !== 'script' && (home || /iPhone|iPad|iPod/.test(navigator.userAgent));
+    hide($('phoneBar'), !!reason);
+    hide($('micHelp'), !reason || !!history.length && $('voiceInput').hidden);
+    hide($('openSafari'), !safari);
+    hide($('safariCopy'), !safari);
+    hide($('clipImport'), !reason || !!retryId);
+    if (!reason) return;
+    $('openSafari').href = 'https://lh1044413868-pixel.github.io/?v=11';
+    $('micReason').textContent = reason === 'script' ? '录音组件未加载，处理完当前订单后请刷新。' :
+      reason === 'insecure' ? '需要通过 HTTPS 打开网站才能使用麦克风。' :
+      safari ? (home ? '主屏幕窗口无法录音。' : '当前窗口无法录音。') +
+        '请用 Safari 打开。若没有跳转，复制网址到 Safari 地址栏。' :
+      reason === 'context' ? '当前浏览器无法录音，请换用支持录音的浏览器。' :
+        '当前窗口无法使用麦克风，请在浏览器中直接打开网站。';
+  }
+  $('copySite').onclick = function () {
+    var input = document.createElement('textarea'), copied = false;
+    input.value = $('openSafari').href;
+    input.readOnly = true;
+    input.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+    document.body.appendChild(input);
+    try {
+      input.focus();
+      input.select();
+      input.setSelectionRange(0, input.value.length);
+      copied = document.execCommand('copy');
+    } catch (e) {}
+    document.body.removeChild(input);
+    notice(copied ? '已复制，请打开 Safari，粘贴到地址栏。' : '请长按网址复制，或在 Safari 输入上方网址。');
+  };
+  $('chooseClip').onclick = function () {
+    if (!session || !conversation || mode || retryId || fileCheck) return;
+    selecting = conversation;
+    $('clipFile').value = '';
+    $('clipFile').click();
+  };
+  $('clipFile').onchange = function () {
+    var file = this.files && this.files[0], active = selecting;
+    selecting = null;
+    this.value = '';
+    if (!file || !session || !conversation || conversation !== active || mode || retryId || fileCheck) return;
+    var ext = file.name.split('.').pop().toLowerCase();
+    var types = {m4a:'audio/mp4',wav:'audio/wav',webm:'audio/webm',ogg:'audio/ogg'};
+    var mime = Object.prototype.hasOwnProperty.call(types, ext) && types[ext];
+    if (!mime || file.type && !/^audio\/(?:x-)?(?:wav|mp4|m4a|webm|ogg)$/i.test(file.type) ||
+        !file.size || file.size > limits.audioBytes) {
+      notice('请选择 12 MB 以内的 M4A、WAV、WebM 或 OGG 录音。', true);
+      return;
+    }
+    var blob = file.slice(0, file.size, mime), player = new Audio(), url = window.URL.createObjectURL(blob);
+    function release() {
+      clearTimeout(timer);
+      player.onloadedmetadata = player.onerror = null;
+      window.URL.revokeObjectURL(url);
+      fileCheck = null;
+    }
+    function finish(valid) {
+      if (fileCheck !== release) return;
+      release();
+      if (!session || conversation !== active) return;
+      mode = '';
+      if (!valid) {
+        notice('录音无法读取或超过 5 分钟，请换一段。', true);
+        refresh(active.state());
+        return;
+      }
+      notice('');
+      active.audio(blob, 'order.' + ext, false);
+    }
+    stopClip();
+    checkpoint();
+    fileCheck = release;
+    mode = 'file';
+    notice('正在检查录音…');
+    refresh(active.state());
+    var timer = setTimeout(function () { finish(false); }, 10000);
+    player.onloadedmetadata = function () { finish(player.duration > 0 && player.duration <= limits.seconds); };
+    player.onerror = function () { finish(false); };
+    player.preload = 'metadata';
+    player.src = url;
+    player.load();
+  };
   function controls() {
-    var available = window.WcwRecorder && window.WcwRecorder.supported();
+    var problem = micProblem(), available = !problem;
+    micHelp(problem);
     var active = mode === 'recording', starting = mode === 'waiting', stopping = mode === 'stopping';
     var hasItems = history.length || proposal.actions.length;
-    mic.disabled = !available || starting || stopping;
+    mic.disabled = starting || stopping || mode === 'file';
+    $('chooseClip').disabled = !!mode;
     mic.className = active ? 'recording' : '';
     $('voiceBtnLabel').textContent = active ? '录音中' : '语音点单';
     $('voiceBtn').classList.toggle('recording', active);
     hide($('cutBtn'), !active);
     $('cutBtn').disabled = !active;
     if (!active) $('micLabel').textContent = starting ? '等待麦克风…' : stopping ? '正在停止…' :
-      !available ? '请用键盘听写' : hasItems ? '继续录音' : '开始录音';
+      !available ? '用键盘听写' : hasItems ? '继续录音' : '开始录音';
     if (!active) {
       $('voiceHint').className = '';
       $('voiceHint').textContent = phoneHint();
@@ -453,10 +558,13 @@
   }
   function startRecording() {
     if (mode || !session || !conversation || $('voiceMain').hidden || Date.now() - lastStop < 350) return;
+    stopClip();
+    recoveryOpen = null;
     lastCut = -Infinity;
-    if (!window.WcwRecorder.supported()) {
+    if (micProblem()) {
       showInput(true);
-      notice('请用系统键盘听写或打字', true);
+      micHelp(micProblem());
+      text.focus({preventScroll:true});
       return;
     }
     var active = conversation;
@@ -481,7 +589,8 @@
         notice('没有听清，请再说一次或用键盘听写。', true);
       }
     }
-    var control = window.WcwRecorder.continuous({
+    var control;
+    try { control = window.WcwRecorder.continuous({
       onReady:function () {
         if (active !== conversation) return;
         mode = 'recording';
@@ -504,7 +613,7 @@
       },
       onStop:function () { ended(''); },
       onError:ended
-    });
+    }); } catch (e) { ended('无法启动录音，请用 Safari 打开并允许使用麦克风。'); }
     if (active === conversation && mode) recording = control;
   }
   mic.onclick = function () {
@@ -523,6 +632,11 @@
   };
   function newPanel(byMic) {
     if (!session) return;
+    if (!window.WcwQueue || !window.WcwDialogue || !window.WcwRepeat || !window.WcwReview ||
+        !window.WcwPlan || !window.WcwFocus || !window.WcwSpoken || !window.WcwLocal) {
+      till.toast('点单组件未加载完整，请联网后刷新网页。');
+      return;
+    }
     if (!voice.hidden) {
       if (!byMic) {
         panel('voiceMain');
@@ -580,7 +694,14 @@
     $('typeLabel').textContent = '补充菜品或修改前面的菜';
     $('localBtn').textContent = '本机匹配';
     hide($('parseBtn'), false);
+    hide($('cancelReplace'), true);
   }
+  $('cancelReplace').onclick = function () {
+    resetInput();
+    showInput(false);
+    recoveryOpen = true;
+    showRecovery(conversation.state());
+  };
   function typeSegment(localOnly) {
     if (!conversation || !session) return;
     var input = text.value.trim();
@@ -629,6 +750,41 @@
     hide($('heardChange'), !info.length);
   }
 
+  function chooseCount(container, title, unit, choose, back) {
+    container.textContent = '';
+    entry(container, 'strong', title);
+    [1,2,3,4,5,6,7,8,9,10,12].forEach(function (n) {
+      button(container, n + unit, function () { choose(n); });
+    });
+    button(container, '返回', back);
+  }
+  function changePlatter(key, id) {
+    if (!conversation || proposal.locked) return;
+    var current = proposal.actions.filter(function (a) { return a.key === key; })[0];
+    if (!current || current.op !== 'add') return;
+    var from = current.id, wings = from === 'wings:0', target = book.item(id);
+    if (!target) return;
+    function replace(qty) {
+      var row = proposal.actions.filter(function (a) { return a.key === key; })[0];
+      if (!row || row.id !== from || proposal.locked) return;
+      row.id = id;
+      row.opt = target.o.length === 1 ? 0 : -1;
+      row.qty = qty;
+      row.remember = false;
+      delete row.phrase;
+      proposal.focusKey = key;
+      proposal.repeats = proposal.repeats.filter(function (r) { return r.key !== key; });
+      mountReview(key);
+    }
+    if (wings && current.qty === 4 && id === 'platter:0') { replace(1); return; }
+    var ask = entry($('review'), 'div', '', 'number-request');
+    chooseCount(ask, '原来 ' + current.qty + (wings ? ' 只' : ' 份') +
+      (id === 'wings:0' ? '，改为几只鸡翅？' : '，改为几份' + target.zh + '拼盘？'),
+      id === 'wings:0' ? '只' : '份', replace, function () { mountReview(key); });
+    $('applyBtn').disabled = true;
+    pending = null;
+    showRow(ask);
+  }
   function pick(button, action, unknown) {
     if (!conversation || mode || conversation.state().busy) return;
     var part = action ? action.phrase : unknown.single && book.extract(unknown.single);
@@ -641,6 +797,11 @@
       var a = book.action(part || {qty:1, size:''}, choice.id);
       var droppedNote = false;
       if (action) {
+        if (action.id === 'wings:0' && /^platter:/.test(choice.id) ||
+            /^platter:/.test(action.id) && choice.id === 'wings:0') {
+          changePlatter(action.key, choice.id);
+          return;
+        }
         var pos = proposal.actions.indexOf(action);
         if (pos < 0) return;
         a.key = action.key;
@@ -698,11 +859,115 @@
     $('wordHint').textContent = hints.join('。');
     hide($('wordHint'), !hints.length);
   }
+  function stopClip() {
+    if (!playing) return;
+    var current = playing;
+    playing = null;
+    current.player.onended = current.player.onerror = null;
+    current.player.pause();
+    current.button.textContent = '回放';
+    window.URL.revokeObjectURL(current.url);
+  }
+  function listen(id, control) {
+    if (mode || !conversation) return;
+    var clip = conversation.clip(id), same = playing && playing.button === control;
+    stopClip();
+    if (!clip || same) return;
+    var url = window.URL.createObjectURL(clip), player = new Audio(url);
+    playing = {player:player, url:url, button:control};
+    control.textContent = '停止';
+    function failed() {
+      if (!playing || playing.player !== player) return;
+      stopClip();
+      notice('本机无法回放，可以重试或补文字。', true);
+    }
+    player.onerror = failed;
+    player.onended = stopClip;
+    var result = player.play();
+    if (result && result.catch) result.catch(failed);
+  }
+  function showRecovery(state) {
+    var errors = $('queueErrors'), progress = $('queueProgress'), failed = state.errors;
+    var unheard = failed.filter(function (e) { return e.error === 'ai_audio' && !e.text; });
+    var pendingCount = state.waiting, active = mode === 'recording';
+    stopClip();
+    errors.textContent = progress.textContent = '';
+    progress.className = failed.length ? 'has-errors' : '';
+    if (!failed.length) {
+      recoveryOpen = null;
+      hide(errors, true);
+      progress.textContent = pendingCount ? pendingCount + ' 段处理中' :
+        active && history.length ? '已识别 ' + history.length + ' 段' : '';
+      hide(progress, !progress.textContent);
+      return;
+    }
+    var expanded = recoveryOpen === null ? !mode && !unheard.length && failed.length === 1 : recoveryOpen;
+    hide(progress, false);
+    hide(errors, !expanded);
+    var label = failed.length + (unheard.length === failed.length ? ' 段没听清' : ' 段需重试');
+    if (pendingCount) label += ' · ' + pendingCount + ' 段处理中';
+    var toggle = button(progress, label + (expanded ? '  收起 ⌃' : '  查看 ⌄'), function () {
+      recoveryOpen = !expanded;
+      showRecovery(conversation.state());
+      if (recoveryOpen) $('voiceScroll').scrollTop = 0;
+    });
+    toggle.id = 'recoveryToggle';
+    toggle.setAttribute('aria-controls', 'queueErrors');
+    toggle.setAttribute('aria-expanded', String(expanded));
+    var ids = failed.map(function (e) { return e.id; });
+    var retry = button(progress, failed.length > 1 ? '全部重试' : '重试', function () {
+      if (retryId && ids.indexOf(retryId) >= 0) return;
+      conversation.retryAll(ids);
+    });
+    retry.disabled = !!retryId;
+    retry.id = 'retryAll';
+    if (!expanded) return;
+    failed.forEach(function (error) {
+      var row = entry(errors, 'div', '', 'failed-segment');
+      if (error.error !== 'ai_audio' || error.text) entry(row, 'div', error.text || message(error.error), 'failure-detail');
+      entry(row, 'strong', '第 ' + error.number + ' 段');
+      if (!mode && conversation.clip(error.id)) {
+        var play = button(row, '回放', function () { listen(error.id, play); });
+        play.setAttribute('aria-label', '回放第 ' + error.number + ' 段');
+      }
+      var again = button(row, '重试', function () { conversation.retry(error.id); });
+      again.disabled = !!retryId;
+      again.setAttribute('data-retry', error.id);
+      again.setAttribute('aria-label', '重试第 ' + error.number + ' 段');
+      button(row, '补文字', function () {
+        if (text.value.trim() && retryId !== error.id) { notice('请先处理输入框里的文字', true); return; }
+        retryId = error.id;
+        text.value = error.text || '';
+        $('typeLabel').textContent = '用文字替换第 ' + error.number + ' 段';
+        $('localBtn').textContent = '本机匹配这段';
+        hide($('parseBtn'), true);
+        hide($('cancelReplace'), false);
+        recoveryOpen = false;
+        showRecovery(conversation.state());
+        showInput(true);
+        text.focus();
+      }).setAttribute('aria-label', '用文字补第 ' + error.number + ' 段');
+    });
+    if (!mode && !pendingCount && unheard.length && !retryId) {
+      var box = entry(errors, 'div', '', 'exclude-clips');
+      var count = unheard.length, clips = unheard.map(function (e) { return e.id; });
+      var skip = button(box, '口误或杂音 · 不计这 ' + count + ' 段', function () {
+        stopClip();
+        box.textContent = '';
+        entry(box, 'strong', '第 ' + unheard.map(function (e) { return e.number; }).join('、') + ' 段没有要点的菜？');
+        button(box, '返回', function () { showRecovery(conversation.state()); });
+        button(box, '确认不计入', function () {
+          if (!mode && conversation && !retryId) conversation.excludeUnheard(clips);
+        }).id = 'confirmExclude';
+      });
+      skip.id = 'excludeUnheard';
+    }
+  }
   function showHistory(state) {
     var list = $('segmentList');
     list.textContent = '';
     history.forEach(function (h) {
-      var label = h.text || (state.errors.some(function (e) { return e.id === h.id; }) ? '需重试' : '转写中…');
+      var label = h.excluded ? '已核对 · 不计入' : h.text || (state.errors.some(function (e) { return e.id === h.id; }) ? '需重试' : '转写中…');
       var row = entry(list, 'div', '第 ' + h.number + ' 段 · ');
       if (h.turns && h.turns.length) {
         h.turns.forEach(function (turn, i) {
@@ -714,32 +979,7 @@
       if (h.deferred) row.appendChild(document.createTextNode('（等前段重试）'));
     });
     $('toggleText').textContent = !$('voiceInput').hidden ? '收起' : history.length ? '原话' : '文字';
-    var errors = $('queueErrors');
-    errors.textContent = '';
-    state.errors.forEach(function (error) {
-      var row = entry(errors, 'div', '', 'failed-segment');
-      entry(row, 'strong', '第 ' + error.number + ' 段未完成');
-      entry(row, 'div', error.text || message(error.error));
-      button(row, '重试第 ' + error.number + ' 段', function () {
-        if (retryId === error.id) { resetInput(); showInput(false); }
-        conversation.retry(error.id);
-      }).setAttribute('data-retry', error.id);
-      button(row, '改用文字补这段', function () {
-        retryId = error.id;
-        text.value = error.text || '';
-        $('typeLabel').textContent = '用文字替换第 ' + error.number + ' 段';
-        $('localBtn').textContent = '本机匹配这段';
-        hide($('parseBtn'), true);
-        showInput(true);
-        text.focus();
-      });
-    });
-    var progress = [];
-    if (state.errors.length) progress.push(state.errors.length + ' 段需重试');
-    if (state.waiting) progress.push(state.waiting + ' 段处理中');
-    if (mode === 'recording' && !progress.length && history.length) progress.push('已识别 ' + history.length + ' 段');
-    $('queueProgress').textContent = progress.join(' · ');
-    hide($('queueProgress'), !progress.length);
+    showRecovery(state);
   }
   function refresh(state) {
     var scroll = $('voiceScroll'), top = scroll.scrollTop;
@@ -747,11 +987,11 @@
     var wasLocked = proposal && proposal.locked;
     history = state.history;
     proposal = {actions:state.actions, unknown:state.unknown.slice(), focusKey:state.focusKey,
-      sodas:state.sodas, repeats:state.repeats.slice(), blocked:state.blocked, locked:!!mode || state.busy};
+      sodas:state.sodas || [], repeats:state.repeats.slice(), blocked:state.blocked, locked:!!mode || state.busy};
     controls();
     showHistory(state);
     mountReview();
-    if (state.errors.length || (wasLocked && !proposal.locked && (proposal.sodas.length || proposal.unknown.length || proposal.repeats.length || $('review').querySelector('.rv-missing')))) {
+    if (wasLocked && !proposal.locked && (proposal.sodas.length || proposal.unknown.length || proposal.repeats.length || $('review').querySelector('.rv-missing'))) {
       scroll.scrollTop = 0;
     } else if (mode && atEnd && $('voiceInput').hidden) scroll.scrollTop = scroll.scrollHeight;
     else scroll.scrollTop = top;
@@ -764,7 +1004,7 @@
   $('findSize').onclick = function () {
     var missing = $('sodaList').querySelector('.soda-question') || $('review').querySelector('.rv-missing');
     if (!missing) return;
-    var choice = missing.querySelector('[data-soda-id]') || missing.querySelector('button');
+    var choice = missing.querySelector('[data-soda-id]') || missing.querySelector('.rv-side') || missing.querySelector('button');
     if (choice) choice.focus({preventScroll:true});
     showRow(missing.closest('.rv-item') || missing);
   };
@@ -776,11 +1016,15 @@
     mountReview(entry.action.key);
   };
   function repeatReview(waiting) {
-    var list = $('repeatList'), choices = 0;
+    var list = $('repeatList'), choices = 0, shown = {};
     list.textContent = '';
     proposal.repeats.forEach(function (r) {
       var item = proposal.actions.filter(function (a) { return a.key === r.key && a.id === r.action.id; })[0];
       if (!item) return;
+      if (!r.review) {
+        if (shown[r.key]) return;
+        shown[r.key] = true;
+      }
       var dish = book.item(item.id), unit = item.id === 'wings:0' ? '只' : '份';
       var row = entry(list, 'div', '', 'repeat-line' + (r.review ? ' need-choice' : ' read-back'));
       var name = dish.zh.replace(/（每只）$/, '');
@@ -853,30 +1097,73 @@
       }
     });
   }
+  function showUnclear(parent, part, waiting) {
+    var row = entry(parent, 'div', '', 'unknown-line');
+    var words = entry(row, 'div', '');
+    if (part.role !== 'background') entry(words, 'strong', '未计入');
+    entry(words, 'div', part.text);
+    var kind = part.role === 'background' ? '' : window.WcwDialogue.suggestion(part.text);
+    function resolve(actions) {
+      if (!conversation || proposal.unknown.indexOf(part) < 0) return;
+      checkpoint();
+      delete hintStep[part.key];
+      conversation.resolveUnknown(part.key, part.text, actions);
+    }
+    if (!waiting) {
+      var b = button(row, '选对菜名', function () { pick(b, null, part); });
+      b.className = 'correct-name';
+    }
+    if (part.role !== 'background') {
+      button(row, '口误', function () { resolve([]); }).setAttribute('aria-label', '口误，不计入这句');
+    }
+    if (!kind) return;
+    row.className += ' with-hints';
+    var hints = entry(row, 'div', '', 'hint-options');
+    function add(id, n) { return book.action({qty:n,size:''},id); }
+    function fries(id) {
+      var a = add(id,1);
+      if (kind !== 'wings' && part.single) {
+        var phrase = book.extract(part.single);
+        if (phrase && phrase.qty === 1 && book.learnable(phrase.alias, true)) {
+          a.phrase = phrase;
+          a.remember = a.corrected = true;
+        }
+      }
+      resolve([a]);
+    }
+    function draw() {
+      hints.textContent = '';
+      if (kind === 'wings') {
+        if (hintStep[part.key]) {
+          chooseCount(hints, '1 份芝士薯条，另加几只鸡翅？', '只', function (n) {
+            resolve([add('app:8',1), add('wings:0',n)]);
+          },function () { delete hintStep[part.key]; draw(); });
+          return;
+        }
+        button(hints, '芝士薯条 + 鸡翅', function () { hintStep[part.key] = true; draw(); });
+        button(hints, '只要 5 只鸡翅', function () { resolve([add('wings:0',5)]); });
+        button(hints, '只要芝士薯条', function () { fries('app:8'); });
+      } else {
+        button(hints, kind === 'fries' ? '普通薯条 · French Fries' : '芝士薯条 · Cheese Fries',
+          function () { fries(kind === 'fries' ? 'app:7' : 'app:8'); });
+      }
+    }
+    draw();
+  }
   function mountReview(scrollKey) {
     var waiting = proposal.locked, issueList = $('unknownList');
     var unknown = proposal.unknown;
     showSodas();
     issueList.textContent = '';
-    function unresolved(parent, part) {
-      var row = entry(parent, 'div', '', 'unknown-line');
-      var words = entry(row, 'div', '');
-      if (part.role !== 'background') entry(words, 'strong', '未听清 · 未计入');
-      entry(words, 'div', part.text);
-      if (!waiting) {
-        var b = button(row, '选对菜名', function () { pick(b, null, part); });
-        b.className = 'correct-name';
-      }
-    }
     var background = [];
     unknown.forEach(function (part) {
       if (part.role === 'background') background.push(part);
-      else unresolved(issueList, part);
+      else showUnclear(issueList, part, waiting);
     });
     if (background.length) {
       var details = entry(issueList, 'details', '', 'background-words');
       entry(details, 'summary', '疑似旁人 · ' + background.length + ' 句未计入，点开核对');
-      background.forEach(function (part) { unresolved(details, part); });
+      background.forEach(function (part) { showUnclear(details, part, waiting); });
     }
     window.WcwReview.mount($('review'), till.menu, original, {
       actions:proposal.actions, unmatched:[], locked:waiting
@@ -902,7 +1189,7 @@
       $('unmatchedCount').textContent = unknown.length + ' 段未计入';
       hide($('reviewInfo'), !!(sizes || brands));
       $('reviewInfo').className = errors || choices || (state.error && count) ? 'warn' : '';
-      $('reviewInfo').textContent = errors ? '请重试失败段' : choices ? choices + ' 项需核对复述' :
+      $('reviewInfo').textContent = errors ? '还有 ' + errors + ' 段待核对' : choices ? choices + ' 项需核对复述' :
         state.result ? '小计 $' + state.result.subtotal.toFixed(2) : count ? state.error :
         now.waiting ? '正在识别…' : mode ? '录音中' : '没有待确认的菜';
       hide($('voiceEmpty'), !!(count || history.length || unknown.length || !voice.hidden && !$('voiceInput').hidden));
@@ -927,8 +1214,16 @@
       if (i === 0) b.id = 'fixDish';
       b.className = 'correct-name';
       tools.insertBefore(b, tools.querySelector('.rv-skip'));
+      if (a.id === 'wings:0' || a.id === 'platter:0' || a.id === 'app:11' || a.id === 'combo:8') {
+        var to = {'wings:0':'platter:0','platter:0':'wings:0','app:11':'platter:15','combo:8':'platter:4'}[a.id];
+        var quick = button(tools, a.id === 'platter:0' ? '改按只点' : '改拼盘', function () {
+          changePlatter(a.key, to);
+        });
+        quick.className = 'correct-name platter-swap';
+        tools.insertBefore(quick, b);
+      }
       if (scrollKey === a.key) {
-        var row = tools.closest('.rv-item'), focus = row.querySelector('.rv-missing button') || row.querySelector('.rv-more');
+        var row = tools.closest('.rv-item'), focus = row.querySelector('.rv-missing .rv-side') || row.querySelector('.rv-missing button') || row.querySelector('.rv-more');
         if (focus) focus.focus({preventScroll:true});
         showRow(row);
       }
@@ -958,7 +1253,7 @@
     var previous = lastPoint, now = Date.now();
     lastPoint = {target:target, time:now, x:point.clientX, y:point.clientY};
     return previous && previous.target !== target && now - previous.time < 350 &&
-      (target === $('applyBtn') || target === $('discardVoice')) &&
+      (target === $('applyBtn') || target === $('discardVoice') || (target && target.id === 'confirmExclude')) &&
       Math.abs(point.clientX - previous.x) < 22 && Math.abs(point.clientY - previous.y) < 22;
   }
   document.addEventListener('click', function (event) {

@@ -6,7 +6,7 @@
   function copy(value) { return JSON.parse(JSON.stringify(value)); }
   function create(options) {
     var menu = options.menu, original = options.original;
-    var jobs = [], history = [], sequence = 0, segment = 0;
+    var jobs = [], history = [], sequence = 0, segment = 0, omitted = {};
     var seed = {actions:[], focusKey:null, unknown:[], blocked:false, repeats:[], recent:[],
       sodas:[], sodaFocus:null}, view = copy(seed);
     var index = 0, closed = false, parsing = false, busy = false;
@@ -23,7 +23,8 @@
       });
       return {waiting:waiting, errors:errors, actions:preview.actions, focusKey:preview.focusKey,
         sodas:view.sodas, sodaFocus:view.sodaFocus,
-        unknown:view.unknown, blocked:view.blocked, repeats:view.repeats, history:history, busy:!!(waiting || errors.length || parsing)};
+        unknown:view.unknown.filter(function (u) { return omitted[u.key] !== u.text; }),
+        blocked:view.blocked, repeats:view.repeats, history:history, busy:!!(waiting || errors.length || parsing)};
     }
     function notify() {
       if (!closed) options.onChange(state());
@@ -199,6 +200,14 @@
       while (!parsing && index < jobs.length) {
         var job = jobs[index];
         if (job.error) { index++; continue; }
+        if (job.record.excluded) {
+          // The clerk verified this clip. Don't attach a later ambiguous
+          // "that one" to an earlier dish across an unheard gap.
+          view.blocked = true;
+          view.focusKey = view.sodaFocus = null;
+          index++;
+          continue;
+        }
         if (job.uploading) break;
         var ctx = context();
         var signature = JSON.stringify(ctx);
@@ -259,6 +268,30 @@
       try { options.transcribe(job.audio, job.filename, received, job.phone); }
       catch (err) { if (settled) throw err; received('network'); }
     }
+    function retryJobs(ids, replacement) {
+      if (closed) return;
+      var failed = jobs.filter(function (j) { return j.error && ids.indexOf(j.id) >= 0; });
+      if (!failed.length) return;
+      failed.forEach(function (job) {
+        job.error = '';
+        job.result = null;
+        if (replacement) {
+          var wholeClip = !job.text && options.split;
+          job.text = replacement;
+          job.part = {};
+          job.record.text = jobs.filter(function (j) { return j.record === job.record; })
+            .map(function (j) { return j.text; }).join('，');
+          delete job.record.turns;
+          job.local = true;
+          if (wholeClip) expand(job,replacement);
+        }
+        job.uploading = !job.text;
+      });
+      // One rewind for the whole batch. Later clips keep their transcripts.
+      replay();
+      failed.forEach(function (job) { if (job.uploading) upload(job); });
+      pump();
+    }
     return {
       state:state,
       // Once every gap is closed, adopt any edits as the exact starting point
@@ -304,21 +337,30 @@
           soda:{key:key,next:rest}});
         pump();
       },
-      retry:function (id, replacement) {
+      clip:function (id) {
         var job = jobs.filter(function (j) { return j.id === id; })[0];
-        if (closed || !job || !job.error) return;
-        job.error = '';
-        job.result = null;
-        if (replacement) {
-          job.text = replacement;
-          job.part = {};
-          job.record.text = jobs.filter(function (j) { return j.record === job.record; })
-            .map(function (j) { return j.text; }).join('，');
-          delete job.record.turns;
-          job.local = true;
-        }
+        return !closed && job && job.error ? job.audio : null;
+      },
+      retry:function (id, replacement) { retryJobs([id], replacement); },
+      retryAll:function (ids) { retryJobs(ids); },
+      excludeUnheard:function (ids) {
+        if (closed || !ids.length || state().waiting || parsing) return;
+        var silent = jobs.filter(function (job) {
+          return ids.indexOf(job.id) >= 0 && job.audio && job.error === 'ai_audio' && !job.text;
+        });
+        if (silent.length !== ids.length) return;
+        silent.forEach(function (job) {
+          job.record.excluded = true;
+          job.error = '';
+          job.audio = null;
+        });
         replay();
-        if (!job.text) upload(job);
+        pump();
+      },
+      resolveUnknown:function (key, phrase, actions) {
+        if (closed || !state().unknown.some(function (u) { return u.key === key && u.text === phrase; })) return;
+        omitted[key] = phrase;
+        if (actions.length) register(null, '', '', true, {text:'', actions:actions, unmatched:[]});
         pump();
       },
       close:function () {

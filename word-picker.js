@@ -32,7 +32,7 @@
     var searchBox = node(panel, 'div', 'search-box');
     var search = node(searchBox, 'input', 'search');
     search.type = 'search';
-    search.placeholder = '搜中文或英文菜名';
+    search.placeholder = '搜中英文菜名，如鸡翅拼盘';
     search.setAttribute('aria-label', '搜索全部菜名');
     search.autocomplete = 'off';
     var cats = node(panel, 'div', 'cats');
@@ -55,6 +55,8 @@
 
     function render() {
       var q = key(search.value), soda = window.WcwSoda;
+      // A platter query can put the category before or after the dish name.
+      var dish = q.replace(/^(?:(?:特色)?拼[盘盤]|platters?)|(?:(?:特色)?拼[盘盤]|platters?)$/, '');
       var sodaIds = soda && Array.isArray(soda.ids) && typeof soda.isGeneric === 'function' &&
         soda.isGeneric(search.value) ? soda.ids : null;
       var drink = !sodaIds && window.WcwLocal && window.WcwLocal.drinkId(search.value);
@@ -64,7 +66,9 @@
       });
       choices.forEach(function (entry) {
         if (category && category !== entry.cat.id) return;
-        if (sodaIds) {
+        if (dish !== q) {
+          if (entry.cat.id !== 'platter' || entry.key.indexOf(dish) < 0) return;
+        } else if (sodaIds) {
           if (sodaIds.indexOf(entry.id) < 0) return;
         } else if (drink && entry.cat.id === 'drink' ? entry.id !== drink : q && entry.key.indexOf(q) < 0) return;
         var b = node(list, 'button', 'item');
@@ -73,7 +77,9 @@
         node(names, 'strong', 'zh', entry.item.zh);
         node(names, 'span', 'en', entry.item.en);
         var meta = node(b, 'span', 'meta');
-        node(meta, 'span', 'category', entry.cat.zh);
+        if (entry.cat.id === 'platter') node(meta, 'span', 'category wp-platter', '拼盘 · Platter');
+        else if (/（每只）$/.test(entry.item.zh)) node(meta, 'span', 'category wp-each', '每只单点 · Each');
+        else node(meta, 'span', 'category', entry.cat.zh);
         node(meta, 'strong', 'price', prices(entry.item));
         if (entry.id === options.id) {
           b.setAttribute('aria-current', 'true');

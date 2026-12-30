@@ -1,6 +1,7 @@
 import spoken from '../spoken.js';
 import local from '../local-order.js';
 import clauses from '../voice-clauses.js';
+import {platterIssue} from './platter.mjs';
 import limits from '../voice-limits.js';
 
 const maxActions = 60;
@@ -70,9 +71,38 @@ const friesRules = `
 - “配分 five”只选配薯条，“配七 five”只选配芝士薯条。spoken 逐字保留完整配餐原话，不另加一份薯条。配餐没有芝士薯条选项时，“配七 five”不能替代成普通薯条、改作单点或写进备注，将该整项放入 unmatched 等待确认。
 `;
 
-const cheeseFries = /芝士薯条|七\s*five\b|\b(?:cheese\s+fries|fries\s+with\s+cheese(?!\s*(?:steak|burger)))\b/i;
+// spoken.normalizeFries has already joined singular and punctuated variants.
+// Look outside the model's quote as well: "fries" can be part of the name.
+const cheeseFries = /芝士[^\S\r\n]*薯[条條]|七[^\S\r\n]*five\b|\b(?:cheese[^\S\r\n]*fries|fries\s+with\s+cheese(?!\s*(?:steak|burger)))\b/i;
+const allCheeseFries = new RegExp(cheeseFries.source,'gi');
+const kidsSidePrefix = /(?:儿童餐|兒童餐|\bkid(?:s|[’']s)?\b)(?:(?!\band\b|和|再来)[^,，。.!?！？;；\n]){0,48}?(?:[,，.。][^\S\r\n]*)?(?:配|\bwith\b)[^\S\r\n]*/;
+const kidsCheeseSide = new RegExp(kidsSidePrefix.source + '(?:' + cheeseFries.source + ')','gi');
+function hasPlainFries(text) {
+  return /薯[条條]|分\s*five\b|\b(?:fries|fry|frys|ff)\b/i.test(text.replace(allCheeseFries,' '));
+}
+function friesIssue(id, quote, text) {
+  if (id !== 'app:7' && id !== 'app:8' && id !== 'steak:2') return;
+  const cheese = cheeseFries.test(text);
+  if (id === 'app:7' && cheese && (!hasPlainFries(text) || !hasPlainFries(quote))) {
+    return '请核对是普通薯条还是芝士薯条';
+  }
+  if (id === 'steak:2' && cheese && !/steak|牛肉堡/i.test(quote)) {
+    return '芝士薯条与芝士牛肉堡的识别不一致，请核对原话';
+  }
+  if (id !== 'app:8') return;
+  const steak = /cheese[\s-]*steak|芝士牛肉堡/i;
+  if (!cheeseFries.test(quote) && (steak.test(quote) || (!cheese && steak.test(text)) ||
+      (hasPlainFries(text) && !/cheese|芝士|起司|奶酪/i.test(quote)))) {
+    return '请核对芝士薯条的原话';
+  }
+  // A single kids' side cannot also be billed as an appetizer. A separate
+  // mention outside the kids' meal still allows a standalone order.
+  if (cheese && !cheeseFries.test(text.replace(kidsCheeseSide,' '))) {
+    return '芝士薯条是儿童餐配菜，请核对是否还要单点';
+  }
+}
 const cheeseFriesRules = `
-单点 Cheese fries 或 fries with cheese 指芝士薯条 app:8。儿童餐 with cheese fries 只选对应配餐。除非明确说 steak 或牛肉堡，不能选 Cheese Steak。真正的 Cheese Steak 仍按原菜点。
+单点 Cheese fry、Cheese fries 或 fries with cheese 指芝士薯条 app:8。source 保留整个菜名和数量，不可只摘录 fries。儿童餐 with cheese fries 只选对应配餐。除非明确说 steak 或牛肉堡，不能选 Cheese Steak。真正的 Cheese Steak 仍按原菜点。
 例：One chicken broccoli with combo, three cheese fries, and five chicken wings, and salt pepper ketchup. That's it.
 {"actions":[
 {"op":"add","target":-1,"id":"combo:0","opt":0,"source":"One chicken broccoli with combo","spoken":"combo","qty":1,"zh":"","en":""},
@@ -158,7 +188,7 @@ function normalized(value) {
 
 // Different platters put the same side at different menu offsets. Ground the selection
 // in words actually present in the transcript, never an assumed size or model index.
-function spokenOption(dish, quote, text) {
+function spokenOption(dish, quote, text, utterance = text) {
   if (dish.o.length === 1) return 0;
   if (!quote || typeof quote !== 'string' || !text.toLowerCase().includes(quote.toLowerCase())) return -1;
   const s = normalized(quote).replace(/^(?:with|配|带)/, '').replace(/^(?:frenchfries|薯条|分five)$/, 'fries');
@@ -170,8 +200,7 @@ function spokenOption(dish, quote, text) {
     }
     if (/^(?:fries|ff)$/.test(side)) {
       // A quote of only "fries" inside "cheese fries" cannot justify a plain side.
-      const withoutCheese = text.replace(/芝士\s*薯条|cheese\s+fries|fries\s+with\s+cheese/gi, '');
-      if (!/薯条|分\s*five|\b(?:fries|ff)\b/i.test(withoutCheese)) return -1;
+      if (!hasPlainFries(text) || !hasPlainFries(utterance)) return -1;
       return labels.findIndex(l => l.includes('配薯条'));
     }
     if (/^(?:单点|单要|plain|alone|byitself)$/.test(side)) return labels.indexOf('单点');
@@ -329,12 +358,19 @@ const replaceDish = /换成|换为|改成|替换|代替|\b(?:swap|instead|replac
 const removeDish = /取消|删|去掉|撤掉|拿掉|不要了|改|只要|只留|减少|\b(?:cancel|remove|delete|only|just|scratch|take\s+off)\b/i;
 
 // Always check relationships that the schema cannot express, including partially split lines.
-function validate(result, dishes, lines, text) {
+function validate(result, dishes, lines, text, rawText, menu) {
   const { actions, unmatched } = result || {};
   if (!Array.isArray(actions) || actions.length > maxActions || !Array.isArray(unmatched) ||
       unmatched.length > 20 || unmatched.some(s => typeof s !== 'string' || !s.trim() || s.length > 160)) invalid();
   const left = lines.map(l => l.n);
   const transcript = text.toLowerCase();
+  // Accept the original singular spelling only when it was actually heard
+  // and its normalized form also occurs in the text submitted for parsing.
+  function originalPhrase(value) {
+    if (rawText === text || typeof value !== 'string' || transcript.includes(value.toLowerCase()) ||
+        !rawText.toLowerCase().includes(value.toLowerCase())) return value;
+    return spoken.normalizeFries(value);
+  }
   const beverages = drinkPhrases(text);
   const positions = new Map(), offsets = new Map(), replacements = new Set();
   const titles = menuTitles(dishes);
@@ -352,7 +388,7 @@ function validate(result, dishes, lines, text) {
     if (id && !dishes.has(id)) invalid();
     // Earlier structured responses did not include a source field. An
     // explicit quote must be literal, not a translation or a menu guess.
-    const quote = source === undefined ? text : source;
+    const quote = source === undefined ? text : originalPhrase(source);
     if (typeof quote !== 'string' || !quote.trim() || (source !== undefined && quote.length > 160) ||
         !transcript.includes(quote.toLowerCase()) || fragment.test(normalized(quote))) {
       return flag('菜名或修改要求不完整，请核对原话');
@@ -384,9 +420,14 @@ function validate(result, dishes, lines, text) {
       return flag('请核对菜名和件数，饺子按8个或10个计');
     }
     if (opt >= dish.o.length) return flag('请核对' + dish.zh + '的规格');
-    const choice = old && !id && opt === -1 && !a.spoken ? -1 : spokenOption(dish, a.spoken, quote);
+    const choice = old && !id && opt === -1 && !a.spoken ? -1 : spokenOption(dish, originalPhrase(a.spoken), quote, text);
+    const issuePlatter = platterIssue(menu, text, {...a, opt:choice}, lines, source);
+    if (issuePlatter) return flag(issuePlatter);
+    if (old && id && (id === 'platter:0' && old.id === 'wings:0' ||
+        id === 'wings:0' && old.id === 'platter:0')) return flag('请核对鸡翅只数与拼盘份数');
     if (id) {
       const issue = unclearItem(id, dish, choice, qty, quote) ||
+        friesIssue(id,quote,text) ||
         (id.startsWith('drink:') && drinkIssue(id,quote,beverages));
       if (issue) return flag(issue);
     }
@@ -413,19 +454,13 @@ function validate(result, dishes, lines, text) {
     if (source !== undefined && op === 'add' && !/^(?:platter|kids|meal|combo):/.test(id)) {
       const phrase = normalized(quote);
       const matches = titles.filter(({title}) => phrase.includes(title));
-      if (matches.length && !matches.some(match => match.id === id)) return flag('菜名与原话不一致，请核对');
-      if (dish.en === 'French Fries' && cheeseFries.test(quote)) {
-        return flag('菜名与原话不一致，请核对');
-      }
+      const cheeseOnly = id === 'app:8' && phrase === '薯条' && cheeseFries.test(text) && !hasPlainFries(text);
+      if (!cheeseOnly && matches.length && !matches.some(match => match.id === id)) return flag('菜名与原话不一致，请核对');
       if (mealBox.test(quote) || lunch.test(quote) || /套餐|\bcombo\b/i.test(quote)) {
         return flag('请核对套餐和单点');
       }
     }
     if (sauceMismatch(text, zh + ' ' + en)) return flag('番茄酱 (Ketchup) 和卡真 (Cajun) 的识别不一致，请核对原话');
-    if (id && ((cheeseFries.test(quote) && !/steak|牛肉堡/i.test(quote) && /cheese\s*steak/i.test(dish.en)) ||
-        (/cheese\s*steak|芝士牛肉堡/i.test(quote) && !/fries|薯条|[七分]\s*five/i.test(quote) && dish.en === 'Cheese Fries'))) {
-      return flag('芝士薯条与芝士牛肉堡的识别不一致，请核对原话');
-    }
     const row = { op, target, id, opt: choice, qty, zh: zh.trim(), en: en.trim() };
     if (source !== undefined && op === 'add') {
       // Split portions may share one quote. A later, repeated order has its
@@ -514,7 +549,9 @@ export async function understand({ key, menu, lines = [], text, audio, transcrib
   if (transcribeOnly && !audio) fail(422, 'ai_audio');
   if (audio) {
     const form = new FormData();
-    const ext = audio.name?.match(/\.(webm|mp4|m4a|wav|ogg|mp3|flac)$/i)?.[1] || 'webm';
+    const mime = (audio.type || '').split(';')[0].toLowerCase();
+    const ext = audio.name?.match(/\.(webm|mp4|m4a|wav|ogg|mp3|flac)$/i)?.[1] ||
+      ({'audio/wav':'wav','audio/x-wav':'wav','audio/mp4':'m4a','audio/m4a':'m4a','audio/x-m4a':'m4a','audio/ogg':'ogg'})[mime] || 'webm';
     form.set('file', audio, 'order.' + ext);
     form.set('model', 'gpt-transcribe');
     // Ordinary transcription only. Static shop terms, never personal aliases or order history.
@@ -523,7 +560,7 @@ export async function understand({ key, menu, lines = [], text, audio, transcrib
       'fried rice','lo mein','wonton soup','chicken wings','shrimp rolls','cheese fries','combo','lunch','ketchup']) {
       form.append('keywords[]',keyword);
     }
-    form.set('prompt', '中餐外卖，普通话、粤语、英语可混用。按顺序保留菜名、份数、大小、配菜、调料、否定、纠正和问句。换菜时断句，菜名与规格不断开。保留件数及 Meal Box、Combo、Lunch。汽水 soda 听到什么写什么，不补品牌。分清可乐 Coke、雪碧 Sprite、激浪 Mountain Dew、干姜汽水 Canada Dry、百事 Pepsi，保留颜色、无糖、Diet、Zero。店内叫法「七 five」和「分 five」仅听到时这样拼写。区分 fries with cheese、cheese fries 和 cheese steak。调料常连说 salt, pepper, ketchup（盐、胡椒、番茄酱）。听清不要、少放、多放、另放。不翻译或猜菜。只有背景噪声时留空。');
+    form.set('prompt', '中餐外卖，普通话、粤语、英语可混用。按顺序保留菜名、份数、大小、配菜、调料、否定、纠正和问句。换菜时断句，菜名与规格不断开。保留件数及 Meal Box、Combo、Lunch。汽水 soda 听到什么写什么，不补品牌。分清可乐 Coke、雪碧 Sprite、激浪 Mountain Dew、干姜汽水 Canada Dry、百事 Pepsi，保留颜色、无糖、Diet、Zero。店内叫法「七 five」和「分 five」仅听到时这样拼写。cheese fry 或 cheese fries 是完整菜名，保留单复数，区分 fries with cheese、French fries 和 cheese steak。调料常连说 salt, pepper, ketchup（盐、胡椒、番茄酱）。听清不要、少放、多放、另放。不翻译或补词。静音或仅有噪声时留空。');
     const transcript = await request(key, 'audio/transcriptions', form, limits.transcribeMs);
     text = transcript?.text;
   }
@@ -623,7 +660,7 @@ async function parseOrder(key, menu, lines, rawText, focus) {
       return unclear('请核对要修改的菜品');
     }
   }
-  const result = validate(proposal, dishes, lines, text);
+  const result = validate(proposal, dishes, lines, text, rawText, menu);
   if (command && result.actions.length) {
     const [a] = result.actions;
     if (focus !== undefined && a.qty && a.qty !== lines[target].n && !command.partial) return unclear('请核对要修改的份数');
