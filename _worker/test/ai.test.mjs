@@ -164,6 +164,82 @@ const three = {zh:'盐、胡椒、番茄酱', en:'Salt, Pepper, Ketchup'};
 const wing = {...add('wings:0','',0), qty:5};
 const current = order.apply(menu, [], [{...wing, zh:'不要葱', en:'No Scallions'}]).lines;
 const change = {op:'update',target:0,id:'',opt:-1,spoken:'',qty:0};
+const pendingChicken = {id:'ck:0',zh:'芥兰鸡',en:'Chicken w. Broccoli',opt:'',n:2,note:'少盐 / Less Salt',pending:true};
+const pendingCombo = {...pendingChicken,id:'combo:0',note:''};
+
+test('transcription-only returns the original wording without invoking menu parsing', async t => {
+  const text = ' three five with cheese, salt pepper cajun ';
+  const calls = mockProvider(t,text,[]);
+  assert.deepEqual(await understand({key:'mock',menu,audio,transcribeOnly:true}),{text});
+  await assert.rejects(understand({key:'mock',menu,text,transcribeOnly:true}),{code:'ai_audio'});
+  assert.equal(calls.length,1);
+});
+
+test('a pending entrée can be sized and a same-name combo can be cancelled by focus', async t => {
+  const lines = [pendingCombo,pendingChicken];
+  const text = '那个改大的';
+  const actions = [{...change,target:1,opt:1,spoken:'大',zh:'不要酱',en:'No Sauce'}];
+  const calls = mockProvider(t,'',actions);
+  const resized = await understand({key:'mock',menu,lines,focus:1,text});
+  assert.deepEqual(JSON.parse(calls[0].input),{text,lines:lines.map((row,target)=>({...row,target})),focus:1});
+  assert.deepEqual(resized.actions,[{op:'update',target:1,id:'',opt:1,qty:0,zh:'',en:''}]);
+  assert.deepEqual(resized.unmatched,[]);
+  actions[0] = {...change,target:0,op:'remove',zh:'',en:''};
+  const removed = await understand({key:'mock',menu,lines,focus:0,text:'那个不要了。'});
+  assert.deepEqual(removed.actions.map(a=>[a.op,a.target,a.qty]),[['remove',0,0]]);
+  assert.deepEqual(removed.unmatched,[]);
+});
+
+test('a focused seasoning keeps the pending size and existing bilingual note, never moving to a drink', async t => {
+  const lines = [{id:'drink:0',zh:'可口可乐',en:'Coke',n:1,opt:'',note:''},pendingChicken];
+  const calls = mockProvider(t,'',[{...change,target:1,zh:'番茄酱',en:'Ketchup'}]);
+  const result = await understand({key:'mock',menu,lines,focus:1,text:'加番茄酱'});
+  assert.deepEqual(result.actions,[{op:'update',target:1,id:'',opt:-1,qty:0,
+    zh:'少盐、番茄酱',en:'Less Salt, Ketchup'}]);
+  for (const focus of [0,-1,undefined]) {
+    const unclear = await understand({key:'mock',menu,lines,focus,text:'那个加番茄酱'});
+    assert.deepEqual(unclear.actions,[]);
+    assert.ok(unclear.unmatched.length);
+  }
+  assert.equal(calls.length,1);
+});
+
+test('a follow-up cannot change a different line, portion or option by mistake', async t => {
+  const lines = [pendingChicken,pendingChicken];
+  const actions = [];
+  mockProvider(t,'',actions);
+  for (const [text,a] of [
+    ['那个改大的',{target:0,opt:1,spoken:'大'}],
+    ['make it large',{target:1,opt:1,spoken:'small'}],
+    ['那个不要了',{target:0,op:'remove'}],
+    ['cancel that one',{target:1,op:'remove',qty:1}],
+    ['加番茄酱',{target:0,zh:'番茄酱',en:'Ketchup'}],
+    ['加番茄酱',{target:1,qty:1,zh:'番茄酱',en:'Ketchup'}]
+  ]) {
+    actions[0] = {...change,zh:'',en:'',...a};
+    const result = await understand({key:'mock',menu,lines,focus:1,text});
+    assert.deepEqual(result.actions,[],text);
+    assert.ok(result.unmatched.length,text);
+  }
+});
+
+test('a follow-up size cannot replace a side with a plain order or select a combo option', async t => {
+  const platter = {id:'platter:2',en:'Fried Chicken Gizzards',zh:'炸鸡肾',opt:'配薯条 Fries',n:1,note:''};
+  const calls = mockProvider(t,'',[{...change,spoken:'大',opt:1,zh:'',en:''}]);
+  for (const line of [pendingCombo,platter]) {
+    const result = await understand({key:'mock',menu,lines:[line],focus:0,text:'那个改大的'});
+    assert.deepEqual(result.actions,[]);
+    assert.ok(result.unmatched.length);
+  }
+  assert.equal(calls.length,0);
+});
+
+test('an explicit dish name overrides focus on another dish', async t => {
+  const lines = [pendingChicken,...current];
+  mockProvider(t,'',[{...change,op:'remove',zh:'',en:''}]);
+  const result = await understand({key:'mock',menu,lines,focus:1,text:'芥兰鸡不要了'});
+  assert.deepEqual(result.actions.map(a=>[a.op,a.target]),[['remove',0]]);
+});
 
 test('drink quantities and ice instructions stay separate from wing seasonings', async t => {
   const calls = mockProvider(t, '五只鸡翅加盐胡椒番茄酱，two cokes，一杯蓝色柠檬水少冰',

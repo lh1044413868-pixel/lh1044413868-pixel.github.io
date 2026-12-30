@@ -92,9 +92,9 @@ html,body,button,input,.dish,.cats{touch-action:manipulation}
 body{-webkit-user-select:none;user-select:none}
 input{-webkit-user-select:text;user-select:text}
 </style>
-<link rel="stylesheet" href="staff.css?v=5">
+<link rel="stylesheet" href="staff.css?v=6">
 <link rel="stylesheet" href="seasoning.css?v=5">
-<link rel="stylesheet" href="review.css?v=5">
+<link rel="stylesheet" href="review.css?v=6">
 <link rel="stylesheet" href="word-picker.css">
 </head>
 <body class="locked">
@@ -135,7 +135,8 @@ input{-webkit-user-select:text;user-select:text}
 <span class="no" id="no">#1</span>
 <span class="sp"></span>
 <input id="q" type="search" placeholder="搜菜名 Search…" aria-label="搜菜名">
-<button class="tbtn" id="voiceBtn"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v4m-4 0h8"/></svg>语音点单</button>
+<button class="tbtn" id="voiceBtn" aria-label="开始语音点单" aria-controls="voiceSheet" aria-expanded="false"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v4m-4 0h8"/></svg><span id="voiceBtnLabel">语音点单</span></button>
+<button class="tbtn" type="button" id="typeBtn" aria-label="文字点单" title="文字点单"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><rect x="1" y="5" width="22" height="14" rx="2"/><path d="M5 9h.1M8.5 9h.1M12 9h.1M15.5 9h.1M19 9h.1M5 12.5h.1M8.5 12.5h.1M12 12.5h.1M15.5 12.5h.1M19 12.5h.1M8 16h8"/></svg></button>
 <button class="tbtn" id="histBtn">今日单子</button>
 <button class="tbtn" id="lockBtn" aria-label="锁屏"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 15v2"/></svg><span>锁屏</span></button>
 </header>
@@ -158,43 +159,48 @@ input{-webkit-user-select:text;user-select:text}
 <button class="btn sec" id="clear">清空</button>
 </div>
 </div>
-</aside>
-</main>
-<button id="toTicket" class="ticket-link" hidden>查看本单 <span id="jumpTotal"></span> ↓</button>
-<section id="voiceSheet" hidden role="dialog" aria-modal="true" aria-labelledby="voiceTitle">
+<section id="voiceSheet" hidden aria-labelledby="voiceTitle">
   <div id="voiceMain" class="voice-box">
     <div class="voice-head">
       <h2 id="voiceTitle">语音点单</h2>
       <span id="reviewCount" hidden></span>
-      <button type="button" id="toggleText" aria-controls="voiceInput" aria-expanded="false" hidden>查看原话</button>
-      <button id="wordsBtn">发音库</button>
-      <button type="button" id="voiceCancel" aria-label="取消并关闭语音点单"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg></button>
+      <button id="toggleText" type="button" aria-controls="voiceInput" aria-expanded="false">文字</button>
+      <button id="wordsBtn" type="button">发音库</button>
+      <button type="button" id="voiceCancel" aria-label="退出语音点单"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg></button>
+    </div>
+    <div id="recordBar">
+      <button type="button" id="micBtn"><span id="micLabel">开始录音</span></button>
+      <button type="button" id="cutBtn" hidden>下一段</button>
+    </div>
+    <div id="voiceHint"></div>
+    <div id="queueProgress" role="status" hidden></div>
+    <div id="exitWarning" hidden>
+      <strong>放弃这次还没确认的内容？</strong>
+      <div><button type="button" id="keepVoice">返回核对</button><button type="button" id="discardVoice">放弃并退出</button></div>
     </div>
     <div id="voiceScroll">
-      <p id="continuedInfo" role="status" hidden></p>
-      <div class="voice-input" id="voiceInput">
-      <button id="micBtn">
-        <svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v4m-4 0h8"/></svg>
-        <span id="micLabel">开始录音</span>
-      </button>
-      <p id="voiceHint">说完再点一次停止录音。也可以用键盘听写。</p>
-      <label for="voiceText" id="typeLabel">也可以打字或用键盘听写</label>
-      <textarea id="voiceText" rows="2" placeholder="例如，一份小云吞汤，五只鸡翅加番茄酱" aria-label="点单内容，可输入或听写"></textarea>
-      <div class="voice-tools">
-        <button id="localBtn">本机匹配</button>
-        <button id="parseBtn">识别文字</button>
-      </div>
-      </div>
       <p id="voiceStatus" role="status"></p>
-      <button id="retryAudio" type="button" hidden>重试这段录音</button>
-      <div id="heardChange" hidden>
-        <div id="heardInfo"></div>
-        <button id="swapSauce" type="button" hidden></button>
+      <div id="queueErrors" role="alert"></div>
+      <div id="voiceInput" hidden>
+        <div id="segmentList"></div>
+        <label for="voiceText" id="typeLabel">补充菜品或修改前面的菜</label>
+        <textarea id="voiceText" rows="2" placeholder="例如，一份小云吞汤，五只鸡翅加番茄酱" aria-label="点单内容，可输入或听写"></textarea>
+        <div class="voice-tools">
+          <button type="button" id="localBtn">本机匹配</button>
+          <button type="button" id="parseBtn">识别文字</button>
+        </div>
       </div>
+      <div id="unknownList"></div>
       <div id="review"></div>
+      <div id="heardChange" hidden><div id="heardInfo"></div><button id="swapSauce" type="button" hidden></button></div>
       <p id="wordHint" hidden></p>
-      <p id="seasonGuide">调料可以说「盐、胡椒、番茄酱」或 “salt, pepper, ketchup”。</p>
-      <p id="voicePrivacy">AI 会处理录音、文字和本单菜品，请勿说出客人隐私。发音库只同步简短叫法。本机匹配可离线使用。</p>
+      <div id="baseTicket" hidden></div>
+      <div id="voiceEmpty">
+        <strong>可以连续说菜名</strong>
+        <p>停顿约 1.5 秒会自动分段。店里嘈杂时，点「下一段」。录音时也能手点菜单。</p>
+        <p>例如「牛炒饭」「那个改大的」「五只鸡翅」「加番茄酱」。</p>
+      </div>
+      <p id="voicePrivacy">录音和点单文字由 AI 处理，请勿说出客人隐私。确认前不写入账单。</p>
     </div>
     <button type="button" id="undoDismiss" hidden></button>
     <div class="voice-footer">
@@ -203,8 +209,7 @@ input{-webkit-user-select:text;user-select:text}
         <button type="button" id="findSize" hidden></button>
         <div id="unmatchedCount" hidden></div>
       </div>
-      <button type="button" id="continueBtn" hidden>确认并续录</button>
-      <button id="applyBtn" disabled>确认修改</button>
+      <button type="button" id="applyBtn" disabled>确认整单</button>
     </div>
   </div>
   <div class="voice-box" id="wordPicker" hidden></div>
@@ -228,6 +233,9 @@ input{-webkit-user-select:text;user-select:text}
     </div>
   </div>
 </section>
+</aside>
+</main>
+<button id="toTicket" class="ticket-link" hidden>查看本单 <span id="jumpTotal"></span> ↓</button>
 <div class="sheet" id="optSheet"><div class="box"><h3 id="optT"></h3><p id="optE"></p><div class="opts" id="opts"></div><button class="close" data-close="1">取消</button></div></div>
 <div class="sheet" id="rcSheet"><div class="box"><pre class="rc" id="rc"></pre><div class="acts"><button class="btn sec" id="print">打印小票</button><button class="btn sec" id="copy">复制小票</button><button class="btn pri" id="next">下一单</button></div><button class="close" data-close="1">返回修改</button></div></div>
 <div class="sheet" id="dSheet"><div class="box"><pre class="rc" id="drc"></pre><div class="acts"><button class="btn sec" id="dprint">打印这张</button><button class="btn sec" id="dcopy">复制这张</button></div><button class="close" id="dback">返回今日单子</button></div></div>
@@ -243,9 +251,12 @@ input{-webkit-user-select:text;user-select:text}
 <script src="word-sync.js"></script>
 <script src="word-picker.js?v=5"></script>
 <script src="voice-limits.js"></script>
-<script src="recorder.js?v=4"></script>
-<script src="review.js?v=5"></script>
-<script src="till.js?v=5"></script>
-<script src="staff.js?v=5"></script>
+<script src="recorder.js?v=6"></script>
+<script src="voice-plan.js?v=6"></script>
+<script src="voice-focus.js?v=6"></script>
+<script src="voice-queue.js?v=6"></script>
+<script src="review.js?v=6"></script>
+<script src="till.js?v=6"></script>
+<script src="staff.js?v=6"></script>
 </body>
 </html>

@@ -9,6 +9,9 @@
 !order-engine.js
 !recorder.js
 !voice-limits.js
+!voice-focus.js
+!voice-plan.js
+!voice-queue.js
 !review.js
 !word-picker.css
 !word-picker.js

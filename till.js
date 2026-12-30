@@ -81,7 +81,8 @@ window.WcwTill = function (translate) {
     );
   });
   var cat = M[0].id,
-    q = '';
+    q = '',
+    stage = null;
   var tax = store.get('wcw-tax', { on: false, rate: 8 }, function (t) {
     return t && typeof t.on === 'boolean' && Number.isFinite(t.rate);
   });
@@ -153,12 +154,13 @@ window.WcwTill = function (translate) {
   }
   function ticketLink() {
     $('toTicket').hidden =
+      !!stage ||
       !order.length ||
       window.innerWidth > 710 ||
       $('ticket').getBoundingClientRect().top < window.innerHeight - 45;
   }
   $('toTicket').onclick = function () {
-    $('ticket').scrollIntoView();
+    if (!stage) $('ticket').scrollIntoView();
   };
   $('toMenu').onclick = function () {
     window.scrollTo(0, 0);
@@ -364,6 +366,10 @@ window.WcwTill = function (translate) {
     fitTicket();
   }
   function add(c, i, o) {
+    if (stage) {
+      stage({ op: 'add', target: -1, id: c + ':' + i, opt: o, qty: 1, zh: '', en: '' });
+      return;
+    }
     var it = findCat(c).items[i];
     var op = it.o[o];
     var opt = op.l;
@@ -403,7 +409,10 @@ window.WcwTill = function (translate) {
   }
   document.addEventListener('keydown', function (e) {
     if (!activeSheet) return;
+    // A menu or history dialog takes precedence over the voice panel underneath.
+    if (stage && (e.key === 'Escape' || e.key === 'Tab')) e.stopImmediatePropagation();
     if (e.key === 'Escape') {
+      e.preventDefault();
       closeSheets();
       return;
     }
@@ -418,7 +427,7 @@ window.WcwTill = function (translate) {
       e.preventDefault();
       last.focus();
     }
-  });
+  }, true);
   function ticketState() {
     return JSON.stringify([order, $('cust').value, $('phone').value, totals(), day.no, day.date]);
   }
@@ -477,7 +486,8 @@ window.WcwTill = function (translate) {
     return null;
   }
   $('counter').addEventListener('click', function (e) {
-    if ($('counter').hidden || !$('voiceSheet').hidden) return;
+    if (this.hidden || !this.contains(e.target) || $('voiceSheet').contains(e.target)) return;
+    if (stage ? $('ticket').contains(e.target) : !$('voiceSheet').hidden) return;
     var b = closestBtn(e.target);
     if (!b) return;
     var d = function (k) {
@@ -525,6 +535,7 @@ window.WcwTill = function (translate) {
           esc(note) +
           '</p><button class="use-translation">使用翻译</button><button class="keep-note">保留原文</button>';
         tools.querySelector('.use-translation').onclick = function () {
+          if (stage) return;
           line.note = note;
           save();
           drawOrder();
@@ -574,8 +585,9 @@ window.WcwTill = function (translate) {
       return;
     }
     if (d('ok') !== null) {
-      add(d('oc'), +d('oi'), +d('ok'));
+      if (activeSheet !== $('optSheet')) return;
       closeSheets();
+      add(d('oc'), +d('oi'), +d('ok'));
       return;
     }
     if (d('p') !== null) {
@@ -597,6 +609,10 @@ window.WcwTill = function (translate) {
   $('lines').addEventListener('input', function (e) {
     var k = e.target.getAttribute('data-k');
     if (k === null) return;
+    if (stage) {
+      e.target.value = order[k].note || '';
+      return;
+    }
     updateNote(e.target, +k);
   });
   $('phone').addEventListener('input', function (e) {
@@ -620,7 +636,7 @@ window.WcwTill = function (translate) {
   $('taxOn').addEventListener('change', taxChanged);
   $('taxRate').addEventListener('input', taxChanged);
   $('undo').onclick = function () {
-    if (!order.length) return;
+    if (stage || !order.length) return;
     var l = order[order.length - 1];
     l.n--;
     if (l.n < 1) order.pop();
@@ -629,7 +645,7 @@ window.WcwTill = function (translate) {
   };
   var clearArm = 0;
   $('clear').onclick = function () {
-    if (!order.length) return;
+    if (stage || !order.length) return;
     if (Date.now() - clearArm < 2500) {
       order = [];
       $('cust').value = '';
@@ -643,6 +659,7 @@ window.WcwTill = function (translate) {
     }
   };
   $('done').onclick = function () {
+    if (stage) return;
     if (!order.length) {
       toast('还没点菜');
       return;
@@ -653,7 +670,7 @@ window.WcwTill = function (translate) {
     openSheet('rcSheet');
   };
   $('next').onclick = function () {
-    if (!order.length || activeSheet !== $('rcSheet') || !sameReceipt()) return;
+    if (stage || !order.length || activeSheet !== $('rcSheet') || !sameReceipt()) return;
     var t = totals(),
       n = 0;
     order.forEach(function (l) {
@@ -818,6 +835,11 @@ window.WcwTill = function (translate) {
   drawOrder();
   return {
     menu: M,
+    stageWith: function (fn) {
+      closeSheets();
+      stage = fn;
+      ticketLink();
+    },
     reviewSeasoning: reviewSeasoning,
     close: closeSheets,
     toast: toast,
@@ -830,8 +852,10 @@ window.WcwTill = function (translate) {
       save();
       rollover();
       drawOrder();
-      if (window.innerWidth <= 710) $('ticket').scrollIntoView();
-      else $('lines').scrollTop = $('lines').scrollHeight;
+      if (!stage) {
+        if (window.innerWidth <= 710) $('ticket').scrollIntoView();
+        else $('lines').scrollTop = $('lines').scrollHeight;
+      }
       toast('本单已更新，请核对菜品');
     }
   };

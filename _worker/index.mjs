@@ -1,12 +1,13 @@
 import { DurableObject } from 'cloudflare:workers';
 import html from '../index.html';
 import limits from '../voice-limits.js';
-import { understand, translateNote } from './ai.mjs';
+import { understand, translateNote, originalDish } from './ai.mjs';
 import { prepareWords, syncWords } from './words.mjs';
 
 // Use the same menu as the till. A price is never supplied by the language model.
 const menu = JSON.parse(html.match(/<script id="menu"[^>]*>([\s\S]*?)<\/script>/)[1]);
-const dishIds = new Set(menu.flatMap(category => category.items.map((_, i) => category.id + ':' + i)));
+const dishes = new Map(menu.flatMap(category => category.items.map((dish, i) => [category.id + ':' + i, dish])));
+const dishIds = new Set(dishes.keys());
 const origins = new Set([
   'https://lh1044413868-pixel.github.io',
   'https://lh1044413868-pixel-github-io.lh1044413868.workers.dev'
@@ -98,10 +99,18 @@ async function bounded(request, limit) {
 
 function ticket(lines) {
   if (!Array.isArray(lines) || lines.length > 60) throw new Error();
-  return lines.map(({en, zh, opt, n, note}) => {
+  return lines.map(({en, zh, opt, n, note, id, pending}) => {
     if (![en,zh,opt,note].every(x => typeof x === 'string' && x.length <= 400) ||
+        (pending !== undefined && typeof pending !== 'boolean') ||
         !Number.isInteger(n) || n < 1 || n > 999) throw new Error();
-    return {en,zh,opt,n,note};
+    const line = {en,zh,opt,n,note};
+    if (pending !== undefined) line.pending = pending;
+    if (id !== undefined || pending) {
+      const match = originalDish(dishes, {...line,id});
+      if (!match) throw new Error();
+      line.id = match[0];
+    }
+    return line;
   });
 }
 
@@ -137,23 +146,31 @@ async function route(request, env, path) {
   if (path !== '/api/order') return session;
   if (!env.OPENAI_API_KEY) return failure(503, 'ai_unavailable');
 
-  let lines, text, audio, note;
+  let lines, text, audio, note, focus, transcribeOnly = false;
   try {
     if (type === 'application/json') {
       const data = await (await bounded(request, 65536)).json();
+      if (data.transcribeOnly !== undefined) return failure(400, 'invalid');
       if (typeof data?.translate === 'string') {
         note = data.translate.trim();
         if (!note || note.length > 160) return failure(400, 'invalid');
       } else {
         text = data.text;
         if (typeof text !== 'string' || !text.trim() || text.length > limits.textChars) return failure(400, 'invalid');
-        lines = ticket(data.lines || []);
+        lines = ticket(data.lines === undefined ? [] : data.lines);
+        focus = data.focus;
+        if (focus !== undefined && (!Number.isInteger(focus) || focus < -1 || focus >= lines.length)) {
+          return failure(400, 'invalid');
+        }
       }
     } else if (type === 'multipart/form-data') {
       const form = await (await bounded(request, audioLimit + 65536)).formData();
       audio = form.get('audio');
       if (!(audio instanceof File) || !audio.size || audio.size > audioLimit ||
           !/^audio\/(webm|mp4|wav|x-wav|m4a|x-m4a|ogg)(;|$)/i.test(audio.type)) return failure(415, 'ai_audio');
+      const flags = form.getAll('transcribeOnly');
+      if (flags.length > 1 || (flags.length && flags[0] !== '1')) return failure(400, 'invalid');
+      transcribeOnly = flags.length === 1;
       lines = ticket(JSON.parse(form.get('lines') || '[]'));
     } else return failure(415, 'format');
   } catch (e) { return failure(e instanceof RangeError ? 413 : 400, 'invalid'); }
@@ -162,7 +179,7 @@ async function route(request, env, path) {
   if (current.status !== 200) return current;
   try {
     const body = note ? await translateNote(env.OPENAI_API_KEY, note) :
-      await understand({key:env.OPENAI_API_KEY, menu, lines, text, audio});
+      await understand({key:env.OPENAI_API_KEY, menu, lines, text, audio, focus, transcribeOnly});
     return {status:200, body};
   } catch (e) {
     if (/^ai_(quota|busy|timeout|audio|unavailable|invalid)$/.test(e.code)) {
