@@ -346,6 +346,19 @@ function validate(result, dishes, lines, text) {
       const note = normalized(zh) + ' ' + normalized(en);
       if (titles.some(({title}) => note.includes(title))) return flag('备注里混入了菜名，请核对原话');
     }
+    if (op === 'add' && /^(?:mf|fr|lm):/.test(id)) {
+      // A family name such as "mei fun" is not evidence of any particular
+      // meat. Check the actual quote, not ingredients of adjacent dishes.
+      const base = dish.zh.replace(/炒饭|捞面|米粉/g,'');
+      const evidence = {
+        '虾': /虾|蝦|\b(?:shrimp|prawns?)\b/i, '牛': /牛|\bbeef\b/i,
+        '鸡': /鸡|雞|\bchicken\b/i, '叉烧': /叉[烧燒]|豬|猪|\bpork\b|\bchar\s*siu\b/i,
+        '杂菜': /[杂雜蔬青素]菜|素[的食]?|\b(?:veg|veggie|vegetable)s?\b/i,
+        '本楼': /本[楼樓]|招牌|\bhouse\b/i, '星洲': /星洲|新加坡|\bsingapore\b/i,
+        '净': /[净淨]|光[面饭]|白[炒面]|\bplain\b/i
+      }[base];
+      if (evidence && !evidence.test(quote)) return flag('请确认' + dish.zh.slice(base.length) + '的种类');
+    }
     if (source !== undefined && op === 'add' && !/^(?:platter|kids|meal|combo):/.test(id)) {
       const phrase = normalized(quote);
       const matches = titles.filter(({title}) => phrase.includes(title));

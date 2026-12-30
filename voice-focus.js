@@ -77,6 +77,11 @@
     value = value.replace(reference, function () { references++; return ' '; })
       .replace(/^[\s,，、]+|[\s,，、]+$/g, '');
     var unresolved = {text:text, actions:[], unmatched:[text]};
+    var answer = /^(?:一|1)(?:个|份|碗)([大小]的)$/.exec(value);
+    if (answer) {
+      if (blocked || !lines || !lines[focus] || !lines[focus].pending || lines[focus].n !== 1) return unresolved;
+      value = answer[1];
+    }
     var words = blocked ? stripOtherModifiers(value) : value;
     if (words.replace(enWords, '').replace(zhWords, '').replace(/[\s,，、。.!！?？&+\d]/g, '')) {
       if (blocked && Array.isArray(lines) && unnamedNote(lines, value)) return unresolved;

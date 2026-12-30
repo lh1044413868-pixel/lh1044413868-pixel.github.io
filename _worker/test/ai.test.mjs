@@ -537,3 +537,17 @@ for (const [text,id] of [['three fries with cheese','steak:2'],['One cheese stea
     assert.ok(result.unmatched.length);
   });
 }
+
+test('ambiguous staples do not acquire shrimp or any other unspoken variety', async t => {
+  const text = '米粉春卷，one lo mein, small fried rice, one shrimp mei fun';
+  mockProvider(t,text,[
+    {...add('mf:4','',0),source:'米粉'}, {...add('app:0','',0),source:'春卷'},
+    {...add('lm:4',''),source:'one lo mein'}, {...add('fr:5','small',0),source:'small fried rice'},
+    {...add('mf:4','',0),source:'one shrimp mei fun'}
+  ]);
+  const result = await understand({key:'mock',menu,text});
+  assert.deepEqual(result.actions.map(a=>a.id),['app:0','mf:4']);
+  assert.match(result.unmatched.join(' '),/米粉的种类/);
+  assert.match(result.unmatched.join(' '),/捞面的种类/);
+  assert.match(result.unmatched.join(' '),/炒饭的种类/);
+});

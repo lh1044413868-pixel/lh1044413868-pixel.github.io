@@ -60,7 +60,11 @@
     // These commas and decimal points carry meaning.
     if (/\bvalue\s*#?\s*\d+\s*[:：]|\d\.\d|\d[,，]\d{3}|(?:^|\s)\.\d/i.test(text)) return [text];
     var parts = tokens(text), result = [], lastWasNote = false;
-    if (parts.some(function (p) {
+    if (parts.some(function (p, i) {
+      // A stand-alone answer to a size question must not pull a whole
+      // paragraph into the same scope as a split portion.
+      if (p.hard && /^(?:一|1)(?:个|份|碗)[大小]的$/.test(p.value) &&
+          (!parts[i + 1] || parts[i + 1].hard)) return false;
       return portions(p.value) || /^(?:不|不要|不加|别|不是|no|not|without|don't|do not)$/i.test(p.value);
     })) return [text];
     for (var i = 0; i < parts.length; i++) {

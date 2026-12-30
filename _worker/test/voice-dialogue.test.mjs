@@ -115,3 +115,16 @@ test('an incongruous topping on dumplings does not charge for either possible di
   assert.equal(q.state().unknown.length,1);
   assert.equal(q.state().actions.length,0);
 });
+
+test('a one-portion size answer in a paragraph can only resolve one focused pending dish', () => {
+  const {q} = session();
+  q.text('一份小云吞汤。one beef fried rice。一个大的。一份芥兰鸡。combo, five chicken wings. Salt, pepper, ketchup.',true);
+  assert.deepEqual(q.state().actions.map(a=>[a.id,a.qty,a.opt]),[['soup:0',1,0],['fr:4',1,1],['combo:0',1,0],['wings:0',5,0]]);
+  assert.deepEqual(q.state().unknown,[]);
+  q.text('一个大的',true);
+  assert.equal(q.state().unknown.length,1);
+  q.text('两份牛炒饭',true);
+  q.text('一个大的',true);
+  assert.equal(q.state().unknown.length,2);
+  assert.equal(q.state().actions.find(a=>a.id==='fr:4').opt,1);
+});
