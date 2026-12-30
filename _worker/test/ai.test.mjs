@@ -551,3 +551,11 @@ test('ambiguous staples do not acquire shrimp or any other unspoken variety', as
   assert.match(result.unmatched.join(' '),/捞面的种类/);
   assert.match(result.unmatched.join(' '),/炒饭的种类/);
 });
+
+test('a spoken size is not a dumpling count even if a model only quotes the noun', async t => {
+  const text = '三客小份水饺';
+  mockProvider(t,text,[{...add('app:17','',0),source:'水饺',qty:3}]);
+  const result = await understand({key:'mock',menu,text});
+  assert.deepEqual(result.actions,[]);
+  assert.ok(result.unmatched.length);
+});

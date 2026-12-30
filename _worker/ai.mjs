@@ -234,6 +234,9 @@ function namedPack(kind, count, text) {
   return count === 8 && kind === 'Steamed Dumplings' && source.includes('水饺') &&
     !new RegExp(digit + unit + '水饺|水饺' + digit).test(source);
 }
+// Dumplings are sold by piece count. A size word is not a pack count.
+// In noisy code-switching, it can also mean a different item entirely.
+const sizedDumplings = /[大小](?:份|号|的|盒|碗)?\s*(?:水|煎|蒸)?[饺餃]|\b(?:large|small)\s+(?:orders?\s+of\s+)?(?:(?:steamed|fried)\s+)?dumplings?\b/i;
 function unclearItem(id, dish, opt, qty, text) {
   if (id.startsWith('meal:') && !mealBox.test(text)) return '请确认是否要特惠餐盒';
   if (id.startsWith('combo:') && !lunch.test(text) && !/套餐|\b(?:combo|combination)\b/i.test(text)) {
@@ -333,6 +336,11 @@ function validate(result, dishes, lines, text) {
     }
     const [dishId, dish] = id === '' && old ? originalDish(dishes, old) || [] : [id, dishes.get(id)];
     if (!dish) invalid();
+    if (op === 'add' && /Dumplings \(\d+\)/.test(dish.en) &&
+        (sizedDumplings.test(quote) || (sizedDumplings.test(text) &&
+          !/[，,；;。!！\n]/.test(text.trim().replace(/[。.!！]+$/, ''))))) {
+      return flag('请核对菜名和件数，饺子按8个或10个计');
+    }
     if (opt >= dish.o.length) return flag('请核对' + dish.zh + '的规格');
     const choice = old && !id && opt === -1 && !a.spoken ? -1 : spokenOption(dish, a.spoken, quote);
     if (id) {
