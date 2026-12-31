@@ -190,6 +190,7 @@
             view.nameStart = {key:u.key, text:phrase, name:u.choices.name, qty:u.choices.qty, size:u.choices.size,
               role:role || '', number:job.number, turn:job.part.turn, multi:job.part.multi};
             if (unsized && unsized.length) view.nameStart.unsized = unsized;
+            if (c.recognized) view.nameStart.recognized = c.recognized;
           }
         }
         view.unknown.push(u);
@@ -275,7 +276,9 @@
             var stale = job.reviewContext !== signature && job.reviewed.actions.some(function (a) {
               return !a || a.op !== 'add';
             });
+            job.part.stale = !!job.record.contextChanged;
             job.part.cloud = stale ? {actions:[], unmatched:[job.text], ideas:[]} : copy(job.reviewed);
+            if (job.part.stale) delete job.part.cloud.recognized;
           }
           var soda = options.soda && options.soda.parse(menu, ctx, job.text, job.id);
           if (soda) received(null, soda);
@@ -302,11 +305,15 @@
         if (job.uploading) break;
         var ctx = context(job);
         var signature = JSON.stringify(ctx);
+        // Compare the input ticket once per recording. Later phrases in
+        // this same recording naturally see the preceding new dishes.
+        if (job.reviewed && !job.position) job.record.contextChanged = job.reviewContext !== signature;
         if (options.review && !job.manual && !job.local && !job.record.ai) {
           requestReview(job, ctx, signature);
           continue;
         }
-        if (!job.result || (job.signature !== signature && !independent(job))) {
+        if (!job.result || (job.signature !== signature && !independent(job)) ||
+            (job.reviewed && !!job.part.stale !== !!job.record.contextChanged && !independent(job))) {
           requestParse(job, ctx, signature);
           continue;
         }

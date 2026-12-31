@@ -28,7 +28,7 @@
   var house = term('本楼','house special','本樓|招牌|house'), plain = term('净','plain','淨|清');
   var tofu = term('豆腐','tofu','bean curd'), broccoli = term('芥兰','broccoli','芥蓝|芥蘭|芥藍|西兰花|西蘭花|介兰|broc|brocoli|brocli|布洛克利');
   var rice = term('炒饭','fried rice','炒飯|抄饭|fry rice|fried饭|炒rice');
-  var lo = term('捞面','lo mein','捞|撈麵|捞麵|老面|劳面|lo main|low mein|lao mian|lo面');
+  var lo = term('捞面','lo mein','捞|撈麵|捞麵|老面|劳面|lo main|low mein|low main|low mane|lo mane|lao mian|lo面');
   var foo = term('芙蓉蛋','egg foo young','芙蓉|egg foo yung|foo young|foo yung|foo yong|fu rong');
   var mei = term('米粉','mei fun','炒米粉|mai fun|mei fan|rice noodles|rice noodle|mi fen');
   var chow = term('炒面','chow mein','炒麵|chow main|chao mian|chow面');

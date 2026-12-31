@@ -178,6 +178,12 @@
     if (partial.test(value)) return true;
     if (!count) return false;
     var tail = value.slice(count[0].length).trim();
+    // "一份小的虾炒饭" names a dish. A bare "一份小的" or one
+    // followed by a modifier or another count can still split a portion.
+    var sized = /^[大小]的\s*(.+)$/.exec(tail);
+    if (sized && !number.test(sized[1]) && !instruction.test(sized[1]) &&
+        !partial.test(sized[1]) && !note(sized[1]) &&
+        /(?:饭|麵|面|粉|汤|条|鸡|虾|牛|豆腐|芙蓉蛋|米线|rice|mein|soup|fries)$/i.test(sized[1])) return false;
     return instruction.test(tail) || note(tail) || /^(?:[大小](?:份|碗|号)?|small|large)$/i.test(tail);
   }
 

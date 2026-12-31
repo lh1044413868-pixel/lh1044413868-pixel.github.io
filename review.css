@@ -11,6 +11,8 @@
 .rv-tag{flex:none;margin-right:5px;padding:2px 4px;background:var(--soft);color:var(--g);font-size:12px;font-weight:700;border-radius:5px}
 .rv-remove .rv-tag{background:#fcece7;color:var(--r)}
 .rv-name{min-width:0}
+.rv-inferred{min-height:44px;padding:2px 0;text-align:left;border:0;background:transparent;touch-action:manipulation}
+.rv-inferred-label{display:inline-block;color:var(--g);font-size:12px;line-height:1.3;margin-top:3px}
 .rv-zh,.rv-en{display:block;line-height:1.25}
 .rv-zh{font-size:17px;color:#172c21}
 .rv-en,.rv-old{font-size:13px;color:var(--mute);margin-top:2px}

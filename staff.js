@@ -381,17 +381,42 @@
   function reviewRecording(parts, ctx, done) {
     // Send one complete sequence, without audio, prices or a copy of the
     // pronunciation library. Search results are hints for the menu model.
-    var input = parts.map(function (p) {
-      var hints = p.text && names.matcher ? names.matcher.hints(p.text) : [];
-      return {text:p.text,role:p.role,chatter:p.chatter,uncertain:p.uncertain,hints:hints};
+    var joined = parts.length && names.matcher && names.matcher.continuation(ctx.nameStart,parts[0].text);
+    var input = parts.map(function (p,i) {
+      var phrase = !i && joined || p.text;
+      var hints = phrase && names.matcher ? names.matcher.hints(phrase) : [];
+      return {text:phrase,role:p.role,chatter:p.chatter,uncertain:p.uncertain,hints:hints};
     });
     send({reviewParts:input,lines:ctx.lines,focus:ctx.focus}, function (error, result) {
-      done(error, result && result.rows);
+      var rows = result && result.rows;
+      if (!error && joined && rows && rows[0]) rows[0].continuation = {key:ctx.nameStart.key,text:joined};
+      done(error, rows);
     });
   }
   function parseSegment(input, ctx, localOnly, done, part) {
     var dialogue = window.WcwDialogue;
     var ai = part && part.cloud, matcher = names && names.matcher;
+    if (ai && ai.continuation && matcher) {
+      var prior = ctx.nameStart;
+      if (!part.stale && prior && prior.key === ai.continuation.key &&
+          matcher.continuation(prior,input) === ai.continuation.text) {
+        var together = matcher.decide(ai.continuation.text,ai,null,part);
+        if (together && together.actions.length === 1) {
+          together.joinedKey = prior.key;
+          done(null,together);
+          return;
+        }
+        var narrowed = matcher.suggest(ai.continuation.text);
+        if (narrowed) {
+          var ask = matcher.question(prior.text + '，' + input,narrowed);
+          ask.joinedKey = prior.key;
+          done(null,ask);
+          return;
+        }
+      }
+      done(null,{text:input,actions:[],unmatched:[input],nameMatch:true});
+      return;
+    }
     var qualified = ai && matcher && matcher.qualify(input,ctx.nameStart);
     if (qualified) { done(null,qualified); return; }
     var uncertainEdit = ai && /^(?:大个|内个|哪格|大哥|那哥|辣个|纳个)\s*((?:改成?|换成?)\s*[大小](?:的|份|号)?|不要了|取消了?)$/.exec(input);
@@ -414,6 +439,19 @@
     var ref = window.WcwFocus.parse(till.menu, ctx.lines, ctx.focus, clean, ctx.blocked);
     var platter = !ref && window.WcwPlatter && window.WcwPlatter.parse(till.menu, ctx, clean);
     var learned = !ref && book.resolve(clean, ctx.lines);
+    function useDecision(choices) {
+      if (!ai || !matcher || ref || learned || !ai.recognized) return false;
+      var result = matcher.decide(input,ai,choices,part);
+      if (!result) return false;
+      // One manually corrected, isolated name remains learnable. A model
+      // inference alone, even when confirmed, cannot teach a pronunciation.
+      if (result.actions.length && !part.multi) {
+        var phrase = book.extract(input), a = result.actions[0];
+        if (phrase && phrase.qty === a.qty && book.learnable(phrase.alias,true)) a.phrase = phrase;
+      }
+      done(null,matcher.ranked(result,ai));
+      return true;
+    }
     // Without an earlier dish, an isolated ingredient can only be a
     // suggestion. With a target, the existing modifier rules take priority.
     if (!learned && names && names.suggest && !ctx.lines.length && !(ctx.sodas && ctx.sodas.length) &&
@@ -422,6 +460,7 @@
       if (standalone) { done(null, matcher ? matcher.ranked(standalone,ai) : standalone); return; }
     }
     if (platter) {
+      if (!platter.actions.length && useDecision()) return;
       if (matcher && !platter.actions.length && platter.unmatched.length && !ctx.lines.length) {
         var nearby = matcher.suggest(clean,ai && ai.ideas);
         if (nearby) { done(null,matcher.question(input,nearby)); return; }
@@ -454,6 +493,7 @@
           var phrase = book.extract(input);
           if (phrase && phrase.qty === match.actions[0].qty && book.learnable(phrase.alias,true)) match.actions[0].phrase = phrase;
         }
+        if (choice && !match.joinedKey && !match.actions.length && useDecision(choice)) return;
         if (ai && matcher && !match.joinedKey && match.actions.length) {
           var checked = matcher.resolve(clean,ai,match);
           if (checked === ai) { prepare(checked,true); return; }
@@ -502,6 +542,7 @@
     // A recent edit or confirmed correction is authoritative. Validate
     // proposals against the evolving ticket, never append both readings.
     if (ai && matcher && !ref && !learned) {
+      if (!local.actions.length && useDecision()) return;
       var result = matcher.resolve(clean,ai,local);
       if (result.nameMatch) { done(null,matcher.ranked(result,ai)); return; }
       prepare(result,result === local);
@@ -867,6 +908,7 @@
       row.opt = target.o.length === 1 ? 0 : -1;
       row.qty = qty;
       row.remember = false;
+      delete row.inferred;
       delete row.phrase;
       proposal.focusKey = key;
       proposal.repeats = proposal.repeats.filter(function (r) { return r.key !== key; });
@@ -890,6 +932,7 @@
       learn:!!part && book.learnable(part.alias, true)
     }, function (choice) {
       panel('voiceMain');
+      if (action && action.inferred && choice.id === action.id) { button.focus(); return; }
       var a;
       if (unknown && unknown.choices) {
         a = names.choice(unknown.choices,choice.id);
@@ -943,7 +986,7 @@
     var groups = Object.create(null), hints = [];
     learning = [];
     proposal.actions.forEach(function (a) {
-      if (a.op !== 'add' || !a.phrase || a.qty !== a.phrase.qty || !a.remember || !book.learnable(a.phrase.alias, a.corrected)) return;
+      if (a.op !== 'add' || a.inferred || !a.phrase || a.qty !== a.phrase.qty || !a.remember || !book.learnable(a.phrase.alias, a.corrected)) return;
       var key = window.WcwWords.key(a.phrase.alias);
       if (!groups[key]) groups[key] = [];
       groups[key].push(a);
@@ -1416,6 +1459,10 @@
         if (current) pick(b, current, null);
       });
       if (i === 0) b.id = 'fixDish';
+      if (a.inferred) {
+        var change = tools.parentNode.querySelector('.rv-inferred');
+        if (change) change.onclick = function () { b.click(); };
+      }
       b.className = 'correct-name';
       tools.insertBefore(b, tools.querySelector('.rv-skip'));
       if (a.id === 'wings:0' || a.id === 'platter:0' || a.id === 'app:11' || a.id === 'combo:8') {

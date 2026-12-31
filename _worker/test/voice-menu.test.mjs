@@ -238,3 +238,101 @@ test('negative, allergy and portion phrases do not turn into partial dish additi
     assert.ok(s.unknown.every(u=>!u.choices),text);
   }
 });
+
+// Run the same cloud request builder, ordered replay and on-screen parser
+// used by the register. Only the HTTP response is replaced in this test.
+function reviewSession(decisions) {
+  const requests = [];
+  const reviewFn = read('../../staff.js').match(/^  function reviewRecording\([\s\S]*?^  \}/m)[0];
+  const review = runInNewContext('(' + reviewFn + ')', {
+    names, send(payload,done) {
+      requests.push(payload);
+      const rows = Array.from(payload.reviewParts,p=>{
+        const info = decisions[p.text];
+        const row = {actions:[],unmatched:[p.text],ideas:[]};
+        if (info) row.recognized = {id:info[0],qty:info[1]};
+        return row;
+      });
+      done(null,{rows});
+    }
+  });
+  const q = queue.create({menu,original:[],onChange(){},split:WcwDialogue.split,repeat:repeat.check,soda,parse,review});
+  return {q,requests};
+}
+
+test('a contextual model decision plus a matching near name enters review without teaching an alias', () => {
+  const cases = [
+    ['两份虾抄饭','fr:5',2,-1],['虾抄饭','fr:5',1,-1],['介兰鸡套餐','combo:0',1,0],
+    ['leftover phrase','app:0',1,null],['chicken brock lee combo','combo:0',1,0],
+    ['两份虾 low mane lunch','combo:16',2,0],['两份小的 chicken brockly 单点','ck:0',2,0],
+    ['一份炸鸡赤拼盘配 shrimp fried rice','platter:0',1,4],
+    ['一份 kids 炸带子配 cheese fries','kids:2',1,2],
+    ['两份鸡老面','lm:3',2,null],['一份 chicken brockly','ck:0',1,null],
+    ['虾抄饭','fr:4',1,null],['两份虾抄饭','fr:5',1,null],['水矫','app:17',1,null],
+    ['披萨','app:1',1,null],['orange','chef:6',1,null],['fried 饺子','app:18',1,null]
+  ];
+  for (const [text,id,qty,opt] of cases) {
+    const {q,requests} = reviewSession({[text]:[id,qty]});
+    q.text(text,false);
+    assert.equal(requests.length,1);
+    const s = q.state();
+    assert.equal(s.errors.length,0,text);
+    if (opt === null) {
+      assert.equal(s.actions.length,0,text);
+      assert.equal(s.unknown.length,1,text);
+    } else {
+      assert.deepEqual(s.actions.map(a=>[a.id,a.qty,a.opt]),[[id,qty,opt]],text);
+      assert.equal(s.unknown.length,0,text);
+      assert.equal(s.actions[0].inferred,true,text);
+      assert.equal(s.actions[0].remember,false,text);
+    }
+  }
+  assert.deepEqual(book.list(),[]);
+});
+
+test('a second submission can settle the preceding fuzzy choice once, using the same cloud call', () => {
+  for (const [cue,phrase,id,opt] of [
+    ['小的','两份鸡老面 小份','lm:3',0],['餐盒','两份鸡老面 餐盒','meal:2',0]
+  ]) {
+    const {q,requests} = reviewSession({[phrase]:[id,2]});
+    q.text('两份鸡老面',false);
+    assert.equal(q.state().unknown.length,1);
+    q.text(cue,false);
+    assert.equal(requests.length,2);
+    assert.equal(requests[1].reviewParts[0].text,phrase);
+    assert.equal(q.state().unknown.length,0);
+    assert.deepEqual(q.state().actions.map(a=>[a.id,a.qty,a.opt]),[[id,2,opt]]);
+    assert.equal(q.state().actions[0].phrase,undefined);
+  }
+});
+
+test('near-name decisions respect later sizes and cancellations without borrowing an unrelated dish', () => {
+  const answer = {'一份小的虾抄饭':['fr:5',1],'两份鸡老面':['lm:3',2],'鸡翅拼盘儿':['platter:0',1]};
+  const {q,requests} = reviewSession(answer);
+  q.text('一份小的虾抄饭。两份鸡老面。小的。鸡翅拼盘儿。',false);
+  assert.equal(requests[0].reviewParts.length,4);
+  assert.equal(q.state().unknown.length,0);
+  assert.deepEqual(q.state().actions.map(a=>[a.id,a.qty,a.opt]),[['fr:5',1,0],['lm:3',2,0],['platter:0',1,-1]]);
+  q.text('那个不要了',false);
+  assert.deepEqual(q.state().actions.map(a=>a.id),['fr:5','lm:3']);
+  q.text('水矫。那个不要了。',false);
+  assert.deepEqual(q.state().actions.map(a=>a.id),['fr:5','lm:3']);
+  assert.equal(q.state().unknown.length,2);
+});
+
+test('the model cannot force a side, assumed size, ingredient, or addition from a conflicting decision', () => {
+  const d = names.matcher.decide;
+  const text = '两份虾抄饭';
+  const c = {recognized:{id:'fr:5',qty:2},actions:[{op:'add',id:'fr:5',qty:2,opt:1}],unmatched:[],ideas:[]};
+  assert.equal(d(text,c,null,{}).actions[0].opt,-1);
+  for (const part of [{stale:true},{role:'staff'},{role:'background'},{uncertain:true}]) {
+    assert.equal(d(text,c,null,part),undefined);
+  }
+  for (const t of ['两份虾抄饭加酱','不要两份虾抄饭','两份虾抄饭过敏','两份虾抄饭还是鸡炒饭','两份鸡抄饭']) {
+    assert.equal(d(t,c,null,{}),undefined,t);
+  }
+  assert.equal(d(text,{...c,ideas:['fr:5']},null,{}),undefined);
+  assert.equal(d(text,{...c,recognized:undefined},null,{}),undefined);
+  assert.equal(d(text,c,{ids:['fr:5'],separate:[]},{}),undefined);
+  assert.equal(names.matcher.suggest('一份鸡翅拼盘配芝士薯条'),null);
+});

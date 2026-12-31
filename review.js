@@ -111,9 +111,11 @@
       row.className = baseClass;
       var head = node(row, 'div', 'head');
       if (mixed) node(head, 'span', 'tag', adding ? '新增' : removing ? '取消' : '修改');
-      var name = node(head, 'div', 'name');
+      var name = a.inferred && !locked ? button(head,'name rv-inferred','',null,
+        'AI 识别为' + item.zh + '，点此纠正菜名') : node(head, 'div', 'name');
       node(name, 'strong', 'zh', item ? item.zh : '无法匹配菜品');
       if (item) node(name, 'span', 'en', item.en);
+      if (a.inferred && !locked) node(name, 'span', 'inferred-label', 'AI · 点此改菜');
       var label = item ? item.zh : '这项';
       var tools = !locked && addEditor(row, a, label, i);
 

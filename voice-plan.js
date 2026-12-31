@@ -119,6 +119,7 @@
       var keep = !a.id || a.id === before.id;
       var next = previous ? copy(previous) : {};
       if (!keep) {
+        delete next.inferred;
         delete next.phrase;
         delete next.remember;
         delete next.corrected;

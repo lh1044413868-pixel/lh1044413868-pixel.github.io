@@ -147,6 +147,25 @@ test('a repaired earlier recording cannot redirect a cached cancellation to anot
   assert.equal(reviews.length,3);
 });
 
+test('changed context on retry withdraws a fuzzy inference without charging for another review', () => {
+  const {q,reviews} = session({
+    parse(text, ctx, local, done, part) {
+      const result = part.cloud;
+      if (result.recognized) done(null,{...row(add('app:8',-1)),nameMatch:true});
+      else done(null,result);
+    }
+  });
+  q.text('first',false);
+  reviews[0].done('network');
+  q.text('chiz frize',false);
+  reviews[1].done(null,[{...row(),unmatched:['chiz frize'],recognized:{id:'app:8',qty:1}}]);
+  q.retry(q.state().errors[0].id);
+  reviews[2].done(null,[row(add('app:3'))]);
+  assert.deepEqual(ids(q),['app:3']);
+  assert.deepEqual(q.state().unknown.map(u=>u.text),['chiz frize']);
+  assert.equal(reviews.length,3);
+});
+
 test('a batch retry does not duplicate a later in-flight review or turn an empty reply into an addition', () => {
   const {q,reviews,calls} = session();
   q.text('spring roll',false);
