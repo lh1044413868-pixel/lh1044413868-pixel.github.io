@@ -123,12 +123,17 @@ window.WcwTill = function (translate) {
   }
   function dishBtn(c, i) {
     var it = c.items[i];
+    var section = c.zh;
+    if (q && /^(ck|beef|pork|sea|veg|lm|efy|app)$/.test(c.id)) section = '单点 · ' + section;
+    if (q && c.id === 'combo' && it.o.length === 1) section = it.o[0].l.split(' ')[0];
     return (
       '<button class="dish" data-c="' +
       c.id +
       '" data-i="' +
       i +
-      '"><b>' +
+      '">' +
+      (q ? '<small class="search-cat">' + esc(section) + '</small>' : '') +
+      '<b>' +
       esc(it.en) +
       (it.hot ? '<span class="hot"></span>' : '') +
       '</b><i>' +
@@ -142,7 +147,12 @@ window.WcwTill = function (translate) {
     var h = '';
     if (q) {
       var t = q.toLowerCase();
-      if (sodaIndices.length && soda.isGeneric(t)) {
+      if (register && register.find) {
+        register.find.ids(q).forEach(function (id) {
+          var key = id.split(':'), group = findCat(key[0]), pos = +key[1];
+          if (group.id === key[0] && group.items[pos]) h += dishBtn(group, pos);
+        });
+      } else if (sodaIndices.length && soda.isGeneric(t)) {
         h = sodaIndices.map(function (i) { return dishBtn(drinks, i); }).join('');
       } else {
         var drink = window.WcwLocal && window.WcwLocal.drinkId(t);
@@ -155,6 +165,7 @@ window.WcwTill = function (translate) {
       }
       $('dishes').innerHTML =
         '<h2>搜索：' + esc(q) + '</h2><div class="grid">' + (h || '<p class="empty">没找到</p>') + '</div>';
+      ticketLink();
       return;
     }
     var c = findCat(cat);
@@ -164,6 +175,7 @@ window.WcwTill = function (translate) {
     }
     for (var i = 0; i < c.items.length; i++) h += dishBtn(c, i);
     $('dishes').innerHTML = '<h2>' + esc(c.en) + ' · ' + esc(c.zh) + '</h2><div class="grid">' + h + '</div>';
+    ticketLink();
   }
   function save() {
     $('saveError').hidden = store.set('wcw-draft', order);
@@ -203,7 +215,8 @@ window.WcwTill = function (translate) {
   ];
   function seasoningConflict(source, s) {
     var compact = source.replace(/\s+/g, '');
-    return s.mentions.test(compact) || /不[要放加][调調]料|noseasoning|unseasoned/i.test(compact);
+    return s.mentions.test(compact) || /不[要放加][调調]料|noseasoning|unseasoned|[过過]敏|allerg/i.test(compact) ||
+      /(?:不要|别加|不加|不放|免|\b(?:no|without|hold|avoid))\s*(?:\/|$)/i.test(source);
   }
   function seasonedNote(source, selected) {
     if (!selected.length) return source;
@@ -213,11 +226,14 @@ window.WcwTill = function (translate) {
       zh.push(s.zh);
       en.push(s.en);
     });
+    return joinSeasonings(source, zh.join('、'), en.join(', '));
+  }
+  function joinSeasonings(source, zh, en) {
     var split = canTranslate(source) ? -1 : source.lastIndexOf(' / ');
     if (split <= 0 || split + 3 >= source.length) split = -1;
     var left = split < 0 ? source : source.slice(0, split);
     var right = split < 0 ? '' : source.slice(split + 3);
-    return (left ? left + '；' : '') + zh.join('、') + ' / ' + (right ? right + '; ' : '') + en.join(', ');
+    return (left ? left + '；' : '') + zh + ' / ' + (right ? right + '; ' : '') + en;
   }
   // Only an exact pair of matching seasoning lists is editable by the buttons.
   // All other text (including "少盐 / Less Salt") stays as the original note.
@@ -229,8 +245,18 @@ window.WcwTill = function (translate) {
       var right = note.slice(split + 3);
       var z = left.lastIndexOf('；'), e = right.lastIndexOf('; ');
       var source = (z < 0 ? '' : left.slice(0, z)) + (e < 0 ? '' : ' / ' + right.slice(0, e));
-      var selected = left.slice(z + 1).split('、');
-      if (selected[0] && seasonedNote(source, selected) === note) return { source: source, selected: selected };
+      // Voice preserves the spoken order. Check each pair in that order,
+      // and require a lossless round trip for the rest of the note.
+      var zh = left.slice(z + 1), en = right.slice(e < 0 ? 0 : e + 2);
+      var selected = zh.split('、'), names = en.split(/,\s*/);
+      if (selected.length === names.length && selected.length <= seasonings.length &&
+          selected.every(function (label, i) {
+            return selected.indexOf(label) === i && seasonings.some(function (s) {
+              return s.zh === label && s.en.toLowerCase() === names[i].toLowerCase() && !seasoningConflict(source, s);
+            });
+          }) && joinSeasonings(source, zh, en) === note) {
+        return { source: source, selected: selected };
+      }
     }
     return { source: note, selected: [] };
   }
@@ -289,7 +315,7 @@ window.WcwTill = function (translate) {
       if (!b || !panel.contains(b)) return;
       var index = +b.getAttribute('data-season'), tip = panel.querySelector('.season-tip');
       if (!toggleSelection(parts, index)) {
-        tip.textContent = '已有相关要求，请先修改上面的点单内容再识别。';
+        tip.textContent = '已有相关要求，调料未变。请核对原备注。';
         return;
       }
       tip.textContent = '';
@@ -380,6 +406,13 @@ window.WcwTill = function (translate) {
     $('jumpTotal').textContent = money(t.tot);
     fitTicket();
   }
+  // A repeated tap can merge into a non-final line. Track the exact
+  // object while this ticket is open, without changing stored receipts.
+  var recentAdds = [];
+  function rememberTap(line) {
+    recentAdds.push(line);
+    if (recentAdds.length > 600) recentAdds.shift();
+  }
   function add(c, i, o) {
     if (stage) {
       stage({ op: 'add', target: -1, id: c + ':' + i, opt: o, qty: 1, zh: '', en: '' });
@@ -394,6 +427,7 @@ window.WcwTill = function (translate) {
     });
     if (ex) ex.n++;
     else order.push({ en: it.en, zh: it.zh, opt: opt, p: op.p, n: 1, note: '' });
+    rememberTap(ex || order[order.length - 1]);
     save();
     drawOrder();
     toast('Added ' + it.en + (opt ? ' · ' + opt : ''));
@@ -409,6 +443,8 @@ window.WcwTill = function (translate) {
   }
   var activeSheet, snapshot;
   function openSheet(id) {
+    clearTimeout(tt);
+    $('toast').className = 'toast';
     activeSheet = $(id);
     activeSheet.className = 'sheet on';
     activeSheet.setAttribute('role', 'dialog');
@@ -619,6 +655,7 @@ window.WcwTill = function (translate) {
     }
     if (d('p') !== null) {
       order[+d('p')].n++;
+      rememberTap(order[+d('p')]);
       save();
       drawOrder();
       return;
@@ -626,6 +663,8 @@ window.WcwTill = function (translate) {
     if (d('m') !== null) {
       var k = +d('m'),
         l = order[k];
+      var prior = recentAdds.lastIndexOf(l);
+      if (prior >= 0) recentAdds.splice(prior,1);
       l.n--;
       if (l.n < 1) order.splice(k, 1);
       save();
@@ -655,6 +694,7 @@ window.WcwTill = function (translate) {
     q = e.target.value.trim();
     drawCats();
     drawDishes();
+    $('dishes').scrollTop = 0;
   });
   function taxChanged() {
     store.set('wcw-tax', { on: $('taxOn').checked, rate: parseFloat($('taxRate').value) || 0 });
@@ -664,9 +704,12 @@ window.WcwTill = function (translate) {
   $('taxRate').addEventListener('input', taxChanged);
   $('undo').onclick = function () {
     if (stage || !order.length) return;
-    var l = order[order.length - 1];
+    var pos = -1;
+    while (pos < 0 && recentAdds.length) pos = order.indexOf(recentAdds.pop());
+    if (pos < 0) pos = order.length - 1;
+    var l = order[pos];
     l.n--;
-    if (l.n < 1) order.pop();
+    if (l.n < 1) order.splice(pos,1);
     save();
     drawOrder();
   };
@@ -675,6 +718,7 @@ window.WcwTill = function (translate) {
     if (stage || !order.length) return;
     if (Date.now() - clearArm < 2500) {
       order = [];
+      recentAdds = [];
       $('cust').value = '';
       $('phone').value = '';
       save();
@@ -720,6 +764,7 @@ window.WcwTill = function (translate) {
     }
     day = updated;
     order = [];
+    recentAdds = [];
     $('cust').value = '';
     $('phone').value = '';
     save();
@@ -860,7 +905,7 @@ window.WcwTill = function (translate) {
   drawCats();
   drawDishes();
   drawOrder();
-  return {
+  var register = {
     menu: M,
     stageWith: function (fn) {
       closeSheets();
@@ -876,6 +921,7 @@ window.WcwTill = function (translate) {
     },
     accept: function (lines) {
       order = lines;
+      recentAdds = [];
       save();
       rollover();
       drawOrder();
@@ -886,4 +932,5 @@ window.WcwTill = function (translate) {
       toast('本单已更新，请核对菜品');
     }
   };
+  return register;
 };

@@ -23,6 +23,82 @@
     if (/^cheese (?:fire|fryer|frier|five|5|fry|fries|flies|fai)(?: and)? (?:chicken )?wings?$/.test(s)) return 'wings';
     return '';
   }
+  // "Two fries, one small one large" is a single request. Two bare
+  // conflicting sizes are not enough to infer how many of each to sell.
+  var oneEachZh = /[一1]\s*(?:份|个|碗)?\s*([大小])(?:份|的|号)?[\s,，、]*(?:和\s*)?[一1]\s*(?:份|个|碗)?\s*([大小])(?:份|的|号)?$/;
+  var oneEachEn = /\b(?:one|1)\s+(small|large)[\s,，]+(?:and\s+)?(?:one|1)\s+(small|large)$/i;
+  var competing = /([大小])(?:的|份)[,，、\s]+([大小])(?:的|份)$/;
+  function menuIndex(menu) {
+    var catalog = common ? require('./voice-catalog.js') : window.WcwCatalog;
+    return menu && catalog && catalog.create(menu);
+  }
+  function sizePair(s) {
+    if (s.length > 130) return null;
+    var pair = oneEachZh.exec(s) || oneEachEn.exec(s);
+    return pair && pair[1].toLowerCase() !== pair[2].toLowerCase() ? pair : null;
+  }
+  function joinSizes(menu, index, parts) {
+    var out = [];
+    for (var i = 0; i < parts.length; i++) {
+      var value = parts[i], next = parts[i+1], after = parts[i+2];
+      if (next && value.length < 90 && !/[?？]|听不清/.test(value) &&
+          !correction.test(value) && !namedTotal.test(value)) {
+        var pair = sizePair(next);
+        if (pair && !pair.index && sizeOptions(menu,value)) {
+          value += '，' + next;
+          i++;
+        } else if (/^[大小]的$/.test(next)) {
+          var conflict = competing.exec(value + '，' + next);
+          if (after && /^[大小]的$/.test(after) && after !== next && sizeOptions(menu,value)) {
+            value += '，' + next + '，' + after;
+            i += 2;
+          } else if (conflict && conflict[1] !== conflict[2] && sizeOptions(menu,value.slice(0,conflict.index).trim())) {
+            value += '，' + next;
+            i++;
+          } else if (index.lookup(value + ' ' + next, true) && (!onlyDish(menu,value) ||
+                     after && !count.test(after) && !index.lookup(after + ' ' + next,true))) {
+            // A short name such as 鸡捞 may be ambiguous until a size is
+            // known. Keep the qualifier in the same turn for normal lookup.
+            value += ' ' + next.charAt(0) + '份';
+            i++;
+          }
+        }
+      }
+      out.push(value);
+    }
+    return out;
+  }
+  function sizeOptions(menu, name) {
+    if (!name || /[，,、。?？;；!！\n]|改|换|取消|不要|一共|总共|\b(?:change|remove|instead|without|no)\b/i.test(name)) return;
+    var index = menuIndex(menu), a = onlyDish(menu, name);
+    if (!a && index) {
+      // A meal box and a noodle dish can share an alias. Only the latter
+      // accepts a size, and both size lookups must resolve to the same ID.
+      var small = index.lookup(name + ' 小份',true), large = index.lookup(name + ' 大份',true);
+      if (!small || !large || !small.strong || !large.strong || small.choices.ids[0] !== large.choices.ids[0]) return;
+      a = Object.assign({},small.choices.actions[small.choices.ids[0]],{opt:-1});
+    }
+    if (!a || a.opt >= 0 || a.en || a.zh || index && index.duplicates[a.id]) return;
+    var key = a.id.split(':'), cat = menu.filter(function (c) { return c.id === key[0]; })[0];
+    var opts = cat.items[+key[1]].o.map(function (o) { return o.l.split(' ')[0]; });
+    if (opts.length !== 2 || opts.indexOf('小') < 0 || opts.indexOf('大') < 0) return;
+    return {action:a,options:opts};
+  }
+  function portions(menu, input, clean) {
+    if (clean.length > 130) return;
+    var pair = sizePair(clean), sizes = pair || competing.exec(clean);
+    if (!sizes || sizes[1] === sizes[2]) return;
+    var matched = sizeOptions(menu,clean.slice(0,sizes.index).replace(/[\s,，、]+$/,''));
+    if (!matched) return;
+    var a = matched.action, opts = matched.options;
+    // Never expand a single portion into two, change a count, or choose
+    // the last size for every serving when the allocation is unclear.
+    if (!pair || a.qty !== 2) return {text:input, actions:[a], unmatched:[sizes[0]]};
+    var actions = [sizes[1],sizes[2]].map(function (size) {
+      return {op:'add',target:-1,id:a.id,qty:1,opt:opts.indexOf(/^(?:小|small)$/i.test(size) ? '小' : '大'),zh:'',en:''};
+    });
+    return {text:input, actions:actions, unmatched:[]};
+  }
   function packWings(menu, ctx, clean, input) {
     var line = ctx.lines[ctx.focus], value = clean.toLowerCase();
     if (/^鸡翅拼盘/.test(value)) return;
@@ -48,12 +124,13 @@
   }
   function split(text, turns, menu) {
     var segments = [], multi = turns && turns.length > 1;
-    var catalog = common ? require('./voice-catalog.js') : window.WcwCatalog;
-    var index = menu && catalog && catalog.create(menu);
+    var index = menuIndex(menu);
     (turns && turns.length ? turns : [{text:text,role:''}]).forEach(function (turn, turnIndex) {
       var raw = turn.text.trim(), role = turn.role;
       if (!raw) return;
-      if (role === 'background') {
+      // A dot inside an address is never a dish boundary. Keep the entire
+      // turn for review and out of the menu parser and pronunciation book.
+      if (role === 'background' || /[@＠]/.test(raw)) {
         segments.push({text:raw, role:role, uncertain:true});
         return;
       }
@@ -69,7 +146,7 @@
       // The possessive in "Tso's." is a sentence end, not an initial.
       var transcript = raw.replace(/(['’]s|b-b-q)\.(?=\s+[a-z])/gi,'$1。');
       var pieces = fixed ? [fixed] : !unclear.test(raw) && (correction.test(clean) || namedTotal.test(clean)) ? [clean] : clauses.split(transcript);
-      if (index && pieces.length > 1) pieces = index.join(pieces);
+      if (index && pieces.length > 1) pieces = index.join(joinSizes(menu,index,pieces));
       pieces.forEach(function (s,i) {
         if (unclear.test(s)) {
           segments.push({text:s, role:role, uncertain:true});
@@ -108,6 +185,8 @@
   }
   function parse(menu, ctx, input) {
     var clean = trimPhrase(input);
+    var pair = portions(menu,input,clean);
+    if (pair) return pair;
     var pack = packWings(menu,ctx,clean,input);
     if (pack) return pack;
     // Size choices and cheese toppings are inconsistent with packaged

@@ -15,6 +15,7 @@
   var text = $('voiceText');
   var mic = $('micBtn');
   var voice = $('voiceSheet');
+  if (window.WcwReviewTouch) window.WcwReviewTouch.bind(voice);
   var limits = window.WcwVoiceLimits;
   text.maxLength = limits.textChars;
 
@@ -27,12 +28,12 @@
       expired: '登录已过期，请重新输入密码',
       network: '网络未连接，请检查网络后重试',
       invalid: '内容过长或格式不对，请分开说',
-      ai_quota: 'AI 额度不足，请使用本机匹配或手动点菜',
+      ai_quota: 'AI 额度不足，可以先手动点菜',
       ai_audio: '没有听清，请重新录音或用键盘听写',
       ai_busy: 'AI 正忙，请稍后重试',
-      ai_timeout: '识别超时，请重试或用本机匹配',
+      ai_timeout: 'AI 识别超时，请重试',
       ai_invalid: '没有识别清楚，请分开说或手动点菜',
-      ai_unavailable: 'AI 暂不可用，请用本机匹配或手动点菜'
+      ai_unavailable: 'AI 暂不可用，请重试或手动点菜'
     };
     return errors[code] || '服务暂不可用，请稍后重试';
   }
@@ -98,8 +99,9 @@
     });
     var storage;
     try { storage = window.localStorage; } catch (e) {}
-    book = window.WcwWords.create(till.menu, window.WcwLocal, storage);
+    book = window.WcwWords.create(till.menu, window.WcwLocal, storage, {cloud:true});
     names = window.WcwNames && window.WcwNames.create(till.menu, book);
+    if (window.WcwFind) till.find = window.WcwFind.create(till.menu, book, names);
     session = verified;
     sync = window.WcwSync.create(book, storage, function (data, done) {
       if (verified !== session) return;
@@ -229,7 +231,7 @@
     $('syncBtn').disabled = working;
     $('wordSync').className = offline || conflict ? 'warn' : '';
     $('wordSync').textContent = working ? '正在同步发音库…' : offline ?
-      (result.pending ? result.pending + ' 条更改待同步，联网后会重试' : '暂时无法同步，正在使用本机记录') :
+      (result.pending ? result.pending + ' 条更改待同步，联网后会重试' : '暂时无法连接云端，发音库已暂停') :
       conflict ? '其他设备已更改同一叫法，已使用云端记录' : '已同步到云端';
     if (offline && result.pending && result.memoryOnly) $('wordSync').textContent = '无法保存待同步更改，请保持页面打开并重新联网';
     if (conflict || (offline && result.pending)) till.toast($('wordSync').textContent);
@@ -376,8 +378,34 @@
     if (usePhone === undefined ? phone : usePhone) data.append('speakerMode', '1');
     send(data, callback);
   }
+  function reviewRecording(parts, ctx, done) {
+    // Send one complete sequence, without audio, prices or a copy of the
+    // pronunciation library. Search results are hints for the menu model.
+    var input = parts.map(function (p) {
+      var hints = p.text && names.matcher ? names.matcher.hints(p.text) : [];
+      return {text:p.text,role:p.role,chatter:p.chatter,uncertain:p.uncertain,hints:hints};
+    });
+    send({reviewParts:input,lines:ctx.lines,focus:ctx.focus}, function (error, result) {
+      done(error, result && result.rows);
+    });
+  }
   function parseSegment(input, ctx, localOnly, done, part) {
     var dialogue = window.WcwDialogue;
+    var ai = part && part.cloud, matcher = names && names.matcher;
+    var uncertainEdit = ai && /^(?:大个|内个|哪格|大哥|那哥|辣个|纳个)\s*((?:改成?|换成?)\s*[大小](?:的|份|号)?|不要了|取消了?)$/.exec(input);
+    if (uncertainEdit) {
+      var check = {text:input,actions:[],unmatched:[input]};
+      if (!ctx.blocked && ctx.focus >= 0 && !(ctx.sodas && ctx.sodas.length)) {
+        var parsed = window.WcwFocus.parse(till.menu,ctx.lines,ctx.focus,'那个' + uncertainEdit[1].replace(/取消了$/, '取消'),false);
+        var hint = parsed && parsed.actions.length === 1 && parsed.actions[0];
+        if (hint && hint.target === ctx.focus && !hint.qty &&
+            (hint.op === 'remove' || (hint.op === 'update' && hint.opt >= 0))) check.editHint = hint;
+      }
+      done(null,check);
+      return;
+    }
+    var fries = ai && matcher && matcher.heardFries(input);
+    if (fries) { done(null,fries); return; }
     var direct = dialogue.parse(till.menu, ctx, input);
     if (direct) { done(null, direct); return; }
     var clean = window.WcwSpoken.normalize(input);
@@ -389,9 +417,15 @@
     if (!learned && names && names.suggest && !ctx.lines.length && !(ctx.sodas && ctx.sodas.length) &&
         /^(?:cheese|芝士|ice|four|鸡肉?|虾仁?|牛肉?|chicken wings? (?:with|w\.) garlic|side of (?:french |cheese )?fries)$/i.test(clean)) {
       var standalone = names.suggest(clean);
-      if (standalone) { done(null, standalone); return; }
+      if (standalone) { done(null, matcher ? matcher.ranked(standalone,ai) : standalone); return; }
     }
-    if (platter) { done(null, platter); return; }
+    if (platter) {
+      if (matcher && !platter.actions.length && platter.unmatched.length && !ctx.lines.length) {
+        var nearby = matcher.suggest(clean,ai && ai.ideas);
+        if (nearby) { done(null,matcher.question(input,nearby)); return; }
+      }
+      done(null, platter); return;
+    }
     if (!ref && !learned && dialogue.suggestion(input)) {
       done(null, {text:input, actions:[], unmatched:[input]});
       return;
@@ -418,7 +452,12 @@
           var phrase = book.extract(input);
           if (phrase && phrase.qty === match.actions[0].qty && book.learnable(phrase.alias,true)) match.actions[0].phrase = phrase;
         }
-        done(null, match);
+        if (ai && matcher && !match.joinedKey && match.actions.length) {
+          var checked = matcher.resolve(clean,ai,match);
+          if (checked === ai) { prepare(checked,true); return; }
+          match = checked;
+        }
+        done(null, matcher ? matcher.ranked(match,ai) : match);
         return;
       }
     }
@@ -430,6 +469,7 @@
       // Only the trusted local named-quantity grammar may set an absolute
       // quantity. Model output is always scoped to validated plan actions.
       delete data.recount;
+      delete data.editHint;
       delete data.soda;
       delete data.nameChoices;
       delete data.nameMatch;
@@ -456,9 +496,20 @@
       }
       done(null, data);
     }
-    // Clear references and complete store matches need no additional model call.
-    // Unknown phrases and flexible language retain the full menu and ticket.
-    if (ref || localOnly || (local.actions.length && !local.unmatched.length)) {
+    // The order model has already seen every sentence, even an exact name.
+    // A recent edit or confirmed correction is authoritative. Validate
+    // proposals against the evolving ticket, never append both readings.
+    if (ai && matcher && !ref && !learned) {
+      var result = matcher.resolve(clean,ai,local);
+      if (result.nameMatch) { done(null,matcher.ranked(result,ai)); return; }
+      prepare(result,result === local);
+      return;
+    }
+    if (matcher && !local.actions.length && !ref && !learned && !ai) {
+      var hint = matcher.suggest(clean);
+      if (hint) { done(null,matcher.question(input,hint)); return; }
+    }
+    if (ai || ref || localOnly || (local.actions.length && !local.unmatched.length)) {
       prepare(local, true);
       return;
     }
@@ -468,8 +519,11 @@
     });
   }
   function phoneHint() {
+    var last = history[history.length - 1];
+    if (!mode && last && last.ai === 'done') return phone ? 'AI 已识别 · 请核对复述' : 'AI 已识别 · 请核对菜品';
+    if (!mode && last && last.ai === 'failed') return 'AI 识别失败 · 原话已保留';
     return phone ? '短录音可提示说话人，长录音请核对复述' : mode === 'recording' ?
-      '中途停顿会继续录 · 说完点停止' : '整段录音 · 最长 5 分钟 · 全菜单简称';
+      '中途停顿会继续录 · 说完点停止' : '云端 AI 识别 · 整段最多 5 分钟';
   }
   $('phoneMode').onclick = function () {
     if (!conversation) return;
@@ -493,7 +547,7 @@
     hide($('safariCopy'), !safari);
     hide($('clipImport'), !reason || !!retryId);
     if (!reason) return;
-    $('openSafari').href = 'https://lh1044413868-pixel.github.io/?ipad=15';
+    $('openSafari').href = 'https://lh1044413868-pixel.github.io/?ipad=16';
     $('micReason').textContent = reason === 'script' ? '录音组件未加载，处理完当前订单后请刷新。' :
       reason === 'insecure' ? '需要通过 HTTPS 打开网站才能使用麦克风。' :
       safari ? (home ? '旧图标无法录音。请用 Safari 打开下方网址，点「分享」再选「添加到主屏幕」。' :
@@ -702,6 +756,12 @@
     }
     conversation = window.WcwQueue.create({
       menu:till.menu, original:original, transcribe:transcribe, parse:parseSegment, onChange:refresh,
+      review:function (parts,ctx,callback) {
+        var current = conversation;
+        sync.beforeReview(function () {
+          if (current === conversation && session) reviewRecording(parts,ctx,callback);
+        });
+      },
       split:window.WcwDialogue.split, repeat:window.WcwRepeat.check, soda:window.WcwSoda
     });
     till.stageWith(function (a) {
@@ -728,8 +788,7 @@
     text.value = '';
     retryId = null;
     $('typeLabel').textContent = '补充菜品或修改前面的菜';
-    $('localBtn').textContent = '本机匹配';
-    hide($('parseBtn'), false);
+    $('parseBtn').textContent = 'AI 识别文字';
     hide($('cancelReplace'), true);
   }
   $('cancelReplace').onclick = function () {
@@ -738,7 +797,7 @@
     recoveryOpen = true;
     showRecovery(conversation.state());
   };
-  function typeSegment(localOnly) {
+  function typeSegment() {
     if (!conversation || !session) return;
     var input = text.value.trim();
     if (!input) { notice('请先输入或听写点单内容', true); return; }
@@ -749,10 +808,9 @@
     showInput(false);
     checkpoint();
     if (replacing) conversation.retry(replacing, input);
-    else conversation.text(input, localOnly);
+    else conversation.text(input, false);
   }
-  $('localBtn').onclick = function () { typeSegment(true); };
-  $('parseBtn').onclick = function () { typeSegment(false); };
+  $('parseBtn').onclick = typeSegment;
   function explainChange(data) {
     var source = data.rawText || data.text, info = [], swap = $('swapSauce');
     var heardCajun = /cajun|卡真|卡珍|卡津/i.test(source);
@@ -939,7 +997,8 @@
     if (!failed.length) {
       recoveryOpen = null;
       hide(errors, true);
-      progress.textContent = pendingCount ? '正在识别，请稍候…' : '';
+      progress.textContent = !pendingCount ? '' : history.some(function (h) { return h.ai === 'reviewing'; }) ?
+        'AI 正在核对整段菜名、份数和备注…' : 'AI 正在听录音…';
       hide(progress, !progress.textContent);
       return;
     }
@@ -967,7 +1026,10 @@
     if (!expanded) return;
     failed.forEach(function (error) {
       var row = entry(errors, 'div', '', 'failed-segment');
-      if (error.error !== 'ai_audio' || error.text) entry(row, 'div', error.text || message(error.error), 'failure-detail');
+      if (error.error !== 'ai_audio' || error.text) {
+        entry(row, 'div', message(error.error) + (error.text ? '。重试会沿用这段文字。' : ''), 'failure-detail');
+        if (error.text) entry(row, 'div', error.text, 'failure-detail');
+      }
       var which = history.length > 1 ? '第 ' + error.number + ' 条' : error.text ? '这句话' : '这次录音';
       entry(row, 'strong', which);
       if (!mode && conversation.clip(error.id)) {
@@ -983,8 +1045,7 @@
         retryId = error.id;
         text.value = error.text || '';
         $('typeLabel').textContent = '用文字替换' + which;
-        $('localBtn').textContent = '匹配补充内容';
-        hide($('parseBtn'), true);
+        $('parseBtn').textContent = 'AI 识别补充内容';
         hide($('cancelReplace'), false);
         recoveryOpen = false;
         showRecovery(conversation.state());
@@ -1055,8 +1116,17 @@
   };
   $('undoDismiss').onclick = function () {
     if (!conversation || proposal.locked || !dismissed.length) return;
-    var entry = dismissed.pop();
-    proposal.actions.splice(entry.index, 0, entry.action);
+    var entry = dismissed.pop(), trial = proposal.actions.slice();
+    trial.splice(entry.index, 0, entry.action);
+    // A later edit may already use these portions of the original ticket.
+    // Validate before adopting the restored row into the next voice request.
+    try { window.WcwPlan.snapshot(till.menu, original, trial, entry.action.key); }
+    catch (e) {
+      mountReview();
+      notice('原单这项已有新修改，无法撤销。已保留最新内容。', true);
+      return;
+    }
+    proposal.actions = trial;
     proposal.focusKey = entry.action.key;
     mountReview(entry.action.key);
   };
@@ -1110,6 +1180,7 @@
     list.textContent = '';
     proposal.sodas.forEach(function (s) {
       var card = entry(list, 'div', '', 'soda-question');
+      card.setAttribute('data-review-key',s.key);
       var head = entry(card, 'div', '', 'soda-head'), one = s.qty > 1 && !!splitSoda[s.key];
       entry(head, 'strong', '汽水 × ' + s.qty + (s.zh ? ' · ' + s.zh : '') + ' · 选品牌');
       function select(id) {
@@ -1144,10 +1215,18 @@
   }
   function showUnclear(parent, part, waiting) {
     var row = entry(parent, 'div', '', 'unknown-line');
+    row.setAttribute('data-review-key',part.key);
     var words = entry(row, 'div', '');
     var choices = part.choices;
-    if (part.role !== 'background') entry(words, 'strong', choices ?
-      (choices.ids.length > 1 || choices.separate ? '请选择菜品' : '是这道菜吗？') : '未计入');
+    var edit = part.edit;
+    function editIndex() {
+      if (!edit || !proposal) return -1;
+      var now = window.WcwPlan.snapshot(till.menu,original,proposal.actions,proposal.focusKey);
+      return window.WcwPlan.editTarget(now,edit);
+    }
+    var canEdit = editIndex() >= 0;
+    if (part.role !== 'background') entry(words, 'strong', edit ? (canEdit ? '要这样改吗？' : '菜品已变动，请核对') : choices ?
+      (choices.fuzzy ? '可能听成了近音，请点选' : choices.ids.length > 1 || choices.separate ? '请选择菜品' : '是这道菜吗？') : '未计入');
     entry(words, 'div', part.text);
     var kind = part.role === 'background' ? '' : window.WcwDialogue.suggestion(part.text);
     function resolve(actions) {
@@ -1163,9 +1242,22 @@
     if (part.role !== 'background') {
       button(row, '口误', function () { resolve([]); }).setAttribute('aria-label', '口误，不计入这句');
     }
-    if (!kind && !choices) return;
+    if (!kind && !choices && !canEdit) return;
     row.className += ' with-hints';
     var hints = entry(row, 'div', '', 'hint-options');
+    if (canEdit) {
+      var item = edit.line.zh + ' ×' + edit.line.n;
+      var label = edit.action.op === 'remove' ? '取消' + item :
+        item + ' 改' + book.item(edit.line.id).o[edit.action.opt].l.split(' ')[0] + '份';
+      var change = button(hints,label,function () {
+        if (!conversation || conversation.state().busy || proposal.locked) return;
+        var target = editIndex();
+        if (target >= 0) resolve([Object.assign({},edit.action,{target:target})]);
+      });
+      change.setAttribute('data-edit-suggestion','1');
+      change.disabled = !!waiting;
+      return;
+    }
     if (choices) {
       row.className += ' name-question';
       hints.className += ' name-options' + (choices.ids.length === 3 ? ' three-names' : '');
@@ -1284,6 +1376,9 @@
       var now = conversation.state(), errors = now.errors.length;
       var choices = repeatReview(waiting);
       var brands = proposal.sodas.length;
+      if (state.editedKey && !waiting && !proposal.blocked && !brands && !choices) {
+        proposal.focusKey = state.editedKey;
+      }
       pending = waiting || choices || brands ? null : state.result;
       $('applyBtn').textContent = unknown.length && count ? '仅确认这 ' + count + ' 项' : '确认整单';
       $('applyBtn').disabled = !pending;
@@ -1292,7 +1387,7 @@
       hide($('findSize'), !sizes && !brands);
       $('findSize').textContent = brands ? '待选汽水品牌 ↑' : sizes + ' 项待选规格 ↑';
       hide($('unmatchedCount'), !unknown.length);
-      $('unmatchedCount').textContent = unknown.length + ' 项未计入';
+      $('unmatchedCount').textContent = '核对 ' + unknown.length + ' 项未计入 ↑';
       hide($('reviewInfo'), !!(sizes || brands));
       $('reviewInfo').className = errors || choices || (state.error && count) ? 'warn' : '';
       $('reviewInfo').textContent = errors ? '还有 ' + errors + ' 项待核对' : choices ? choices + ' 项需核对复述' :

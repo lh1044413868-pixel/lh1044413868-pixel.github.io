@@ -118,14 +118,16 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 #voiceText{resize:vertical;display:block;width:100%;padding:10px;border-radius:9px;border:1px solid #b9cabe;-webkit-appearance:none;font:inherit;font-size:16px;-webkit-user-select:text;user-select:text;background:#fbfbf8}
 .voice-tools{margin:7px 0 0}
 .voice-tools button{flex:1;min-height:46px;border-radius:9px;background:var(--soft);color:var(--g);font-weight:700}
-.voice-tools #localBtn{margin-right:9px;border:1px solid var(--line);background:white;color:#494f49}
+.voice-tools #cancelReplace{margin-right:9px;border:1px solid var(--line);background:white;color:#494f49}
+.voice-tools #parseBtn{background:var(--g);color:white}
+.dish .search-cat{display:block;font-size:13px;font-weight:600;color:var(--g);line-height:1.35;margin-bottom:3px}
 #undoDismiss{flex:none;min-height:44px;color:#174936;background:var(--soft);font-weight:600;font-size:15px;padding:4px 10px}
 .voice-footer{border-top:1px solid #dbe3dc;justify-content:space-between;background:#f5f8f4}
 .review-summary{min-width:0;flex:1}
 #reviewInfo,#findSize{font-weight:700;font-size:16px;font-variant-numeric:tabular-nums}
 #reviewInfo{color:#1c472e}
 #findSize{min-height:44px;text-align:left}
-#unmatchedCount{font-size:13px}
+#unmatchedCount{font-size:14px;font-weight:700;line-height:1.2;text-align:left;min-height:37px;padding:5px 8px;background:#fff0e9;border-radius:8px}
 #applyBtn{font-size:17px;width:auto;min-height:50px;padding:0 16px;margin-left:6px;flex:none}
 #applyBtn:disabled{opacity:1;background:#dfe7df;color:#54695a}
 #wordBook .voice-head{border-bottom:1px solid var(--line)}

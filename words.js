@@ -103,17 +103,20 @@
     return {alias:value, qty:n, size:size};
   }
 
-  function create(menu, local, storage) {
+  function create(menu, local, storage, options) {
     var items = Object.create(null), official = Object.create(null);
-    var memory;
+    // A signed-in register only reads the current session's cloud snapshot.
+    // Older devices can import their pre-sync vocabulary once, separately.
+    var cloud = options && options.cloud;
+    var memory = cloud ? [] : null;
     menu.forEach(function (category) {
       category.items.forEach(function (dish, i) {
         items[category.id + ':' + i] = dish;
         official[key(dish.zh)] = official[key(dish.en)] = true;
       });
     });
-    function list() {
-      if (memory) return memory.slice();
+    function list() { return memory ? memory.slice() : legacy(); }
+    function legacy() {
       try {
         var rows = JSON.parse(storage.getItem(storageKey));
         if (Array.isArray(rows)) return rows.filter(function (r) {
@@ -124,6 +127,7 @@
       return [];
     }
     function write(rows) {
+      if (cloud) { memory = rows.slice(); return true; }
       try {
         if (rows.length) storage.setItem(storageKey, JSON.stringify(rows));
         else storage.removeItem(storageKey);
@@ -201,7 +205,7 @@
       var result = local.parse(menu, lines, text, dictionary);
       return dictionary.matched || builtIn !== text ? result : null;
     }
-    return {list:list, replace:replace, learn:learn, forget:forget, resolve:resolve, extract:extract, parts:parts, action:action,
+    return {list:list, legacy:cloud ? legacy : null, replace:replace, learn:learn, forget:forget, resolve:resolve, extract:extract, parts:parts, action:action,
       learnable:learnable, item:function (id) { return items[id]; }};
   }
   var api = {create:create, extract:extract, key:key, safe:safe};

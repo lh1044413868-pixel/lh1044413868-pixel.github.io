@@ -39,7 +39,7 @@
     var controls = [], openEditor, locked = proposal.locked === true;
     var mixed = actions.some(function (a) { return a.op !== 'add'; });
 
-    function changed(dismissed) {
+    function changed(dismissed, editedKey) {
       controls.forEach(function (refresh) { refresh(); });
       var result = null, error = '';
       if (!actions.length) error = '没有可确认的菜品';
@@ -49,7 +49,7 @@
       }
       // Unmatched speech is visible but never becomes an action or a learned alias.
       if (onChange) onChange({ result: result, error: error, actions: JSON.parse(JSON.stringify(actions)),
-        partial: !!unknown.length, dismissed: dismissed });
+        partial: !!unknown.length, dismissed: dismissed, editedKey: editedKey });
     }
 
     if (unknown.length) {
@@ -129,13 +129,15 @@
       }
       var note = (a.zh === a.en ? a.zh : [a.zh, a.en].filter(Boolean).join(' / ')) || (old && old.note);
       if (!removing && note) node(row, 'div', 'note', note);
-      if (!locked && adding && reviewSeasoning) reviewSeasoning(tools, row, a, changed);
+      // Only a deliberate edit can move the next spoken follow-up to this row.
+      function edited() { changed(null, removing ? null : a.key); }
+      if (!locked && adding && reviewSeasoning) reviewSeasoning(tools, row, a, edited);
       var options = node(row, 'div', 'options'), choices = [], toggle, expanded = false;
       function choose(i) {
         a.opt = i;
         a.optionChosen = true;
         expanded = false;
-        changed();
+        edited();
       }
       function price(o) {
         return old && item.en === old.en && item.zh === old.zh && o.l === old.opt ? old.p : o.p;
@@ -194,9 +196,9 @@
       }
       var step = node(row, 'div', 'step');
       function count() { return old && a.qty === 0 ? old.n : a.qty; }
-      var minus = !locked && button(step, 'minus', '−', function () { a.qty = count() - 1; changed(); }, label + '减少一份');
+      var minus = !locked && button(step, 'minus', '−', function () { a.qty = count() - 1; edited(); }, label + '减少一份');
       var qty = node(step, 'b', 'qty');
-      var plus = !locked && button(step, 'plus', '+', function () { a.qty = count() + 1; changed(); }, label + '增加一份');
+      var plus = !locked && button(step, 'plus', '+', function () { a.qty = count() + 1; edited(); }, label + '增加一份');
       var amount = node(row, 'strong', 'amount');
       controls.push(function () {
         var n = count(), max = 99;

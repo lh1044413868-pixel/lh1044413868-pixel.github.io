@@ -15,6 +15,12 @@
 !voice-clauses.js
 !voice-names.js
 !voice-catalog.js
+!fuzzy-zh.js
+!fuzzy-en.js
+!fuzzy-mixed.js
+!voice-match.js
+!quick-find.js
+!review-touch.js
 !voice-repeat.js
 !voice-dialogue.js
 !voice-soda.js

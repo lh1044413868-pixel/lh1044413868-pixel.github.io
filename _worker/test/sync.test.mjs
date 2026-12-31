@@ -10,19 +10,79 @@ import sync from '../../word-sync.js';
 const html = readFileSync(new URL('../../index.html', import.meta.url), 'utf8');
 const menu = JSON.parse(html.match(/<script id="menu"[^>]*>([\s\S]+?)<\/script>/)[1]);
 
-function register(data = new Map()) {
+function register(data = new Map(), cloud = false) {
   const storage = {
     getItem: k => data.get(k) ?? null,
     setItem: (k,v) => data.set(k,v),
     removeItem: k => data.delete(k)
   };
   const requests = [], states = [];
-  const book = words.create(menu, local, storage);
+  const book = words.create(menu, local, storage, {cloud});
   const device = sync.create(book, storage, (body, done) => {
     requests.push({body:structuredClone(body), done});
   }, s => states.push(s.status), words);
   return {device, data, book, requests, states};
 }
+
+test('cloud-only registers import a legacy word once and never give an old disk entry priority', () => {
+  const old = register();
+  old.book.learn('叉休凡','fr:2',true);
+  old.data.delete('wcw-word-sync-v1');
+  const legacy = old.data.get('wcw-words-v1');
+  const tablet = register(old.data,true);
+  const resolve = () => tablet.book.resolve('叉休凡',[]);
+  assert.equal(resolve(),null);
+  tablet.device.refresh();
+  let seen;
+  tablet.device.beforeReview(()=>{seen = resolve().actions[0].id;});
+  assert.equal(seen,undefined);
+  assert.equal(tablet.requests.length,1);
+  assert.deepEqual(tablet.requests[0].body.changes,[{op:'import',alias:'叉休凡',base:0,id:'fr:2',ready:true}]);
+  tablet.requests[0].done(null,{version:5,rows:[{alias:'叉休凡',id:'fr:4',ready:true}],conflict:true});
+  assert.equal(seen,'fr:4');
+  assert.equal(old.data.get('wcw-words-v1'),legacy);
+  tablet.device.refresh();
+  tablet.device.beforeReview(()=>{seen = resolve();});
+  tablet.requests[1].done('network');
+  assert.equal(seen,null);
+  const reopen = register(old.data,true);
+  assert.equal(reopen.book.resolve('叉休凡',[]),null);
+  reopen.device.beforeReview(()=>{seen = true;});
+  assert.deepEqual(reopen.requests[0].body,{});
+  reopen.device.stop();
+  reopen.requests[0].done(null,{version:6,rows:[{alias:'叉休凡',id:'fr:5',ready:true}]});
+  assert.equal(seen,null);
+  assert.deepEqual(reopen.book.list(),[]);
+});
+
+test('only an unsent correction and sync progress persist, and a cloud acknowledgement enables it once', () => {
+  const pc = register(new Map(),true);
+  pc.device.learn([{alias:'叉休凡',id:'fr:4',corrected:true,qty:2,note:'ignore'}]);
+  assert.deepEqual(pc.book.list(),[]);
+  pc.requests[0].done('network');
+  pc.device.stop();
+  assert.deepEqual([...pc.data.keys()],['wcw-word-sync-v1']);
+  const again = register(pc.data,true);
+  assert.deepEqual(again.book.list(),[]);
+  again.device.beforeReview(()=>{});
+  assert.deepEqual(again.requests[0].body,{changes:[{op:'correct',alias:'叉休凡',id:'fr:4',base:0}]});
+  const ready = {version:1,rows:[{alias:'叉休凡',id:'fr:4',ready:true}]};
+  again.requests[0].done(null,ready);
+  assert.deepEqual(JSON.parse(pc.data.get('wcw-word-sync-v1')),{version:1,changes:[]});
+  assert.equal(pc.data.has('wcw-words-v1'),false);
+  assert.equal(again.book.resolve('叉休凡',[]).actions[0].id,'fr:4');
+  again.device.stop();
+  assert.deepEqual(again.book.list(),[]);
+  const ipad = register(new Map(),true);
+  ipad.device.refresh();
+  ipad.requests[0].done(null,ready);
+  const action = ipad.book.resolve('两份小叉休凡',[]).actions[0];
+  assert.deepEqual([action.id,action.qty,action.opt],['fr:4',2,0]);
+  ipad.device.forget('叉休凡');
+  ipad.requests[1].done(null,{version:2,rows:[]});
+  assert.equal(ipad.book.resolve('叉休凡',[]),null);
+  assert.deepEqual([...ipad.data.keys()],['wcw-word-sync-v1']);
+});
 
 test('corrections are queued until acknowledged, even across reload, without entire order data', () => {
   const a = register();

@@ -40,6 +40,17 @@ test('both steps use the authenticated order route and validate the current draf
       const params = await req.json();
       const input = JSON.parse(params.input);
       inputs.push(input);
+      if (input.parts) {
+        assert.equal(params.store,false);
+        assert.equal(params.text.format.name,'review_menu');
+        assert.match(params.instructions,/小虾串/);
+        const rows = [
+          {i:2,actions:[],unmatched:['介兰鸡'],ideas:['ck:0','combo:0','ck:0']},
+          {i:0,actions:[{op:'add',id:'app:8',target:-1,qty:2,opt:1,source:'two cheese fries',spoken:'large',zh:'',en:'',price:1}],unmatched:[],ideas:[]}
+        ];
+        const text = JSON.stringify({rows});
+        return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text}]}]});
+      }
       const action = {op:'update',id:'',target:input.focus === 1 ? 1 : 0,qty:0,opt:1,spoken:'大',zh:'',en:''};
       const text = JSON.stringify({actions:[action],unmatched:[]});
       return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text}]}]});
@@ -102,8 +113,33 @@ test('both steps use the authenticated order route and validate the current draf
   assert.equal((await call({text,focus:-1,lines:[soup]})).status,200);
   assert.equal(inputs[1].lines[0].id,'soup:0');
   assert.equal(inputs[1].focus,-1);
+  const sentence = {text:'two cheese fries',role:'customer',uncertain:false,chatter:false};
+  const review = {lines:draft.lines,focus:1,reviewParts:[
+    {...sentence,hints:['app:8'],price:5},
+    {...sentence,role:'background',text:'must not send'},
+    {...sentence,text:'介兰鸡',hints:['ck:0']},
+    {...sentence,text:'another dish'}
+  ]};
+  for (const body of [
+    {...review,translate:'abc'},{...review,text:'abc'},{...review,focus:2},
+    ...[[],[{}],[{...sentence,role:'system'}],[{...sentence,hints:['app:99']}],
+      [{...sentence,text:'x'.repeat(8001)}],Array(62).fill(sentence)].map(reviewParts=>({reviewParts}))
+  ]) assert.equal((await call(body)).status,400);
+  assert.equal(calls.length,3);
+  const checked = await call(review);
+  assert.equal(checked.status,200);
+  assert.deepEqual((await checked.json()).rows,[
+    {actions:[{op:'add',target:-1,id:'app:8',qty:2,opt:-1,zh:'',en:''}],unmatched:[],ideas:[]},
+    {actions:[],unmatched:[],ideas:[]},
+    {actions:[],unmatched:['介兰鸡'],ideas:['ck:0','combo:0']},
+    {actions:[],unmatched:['another dish'],ideas:[]}
+  ]);
+  assert.deepEqual(inputs[2].parts.map(p=>p.i),[0,2,3]);
+  assert.doesNotMatch(JSON.stringify(inputs[2]),/must not send|do not send|price/);
+  assert.equal(inputs[2].lines[1].pending,true);
   assert.equal((await call({},'logout')).status,200);
+  assert.equal((await call(review)).status,401);
   assert.equal((await call(recording())).status,401);
   assert.equal((await call(draft)).status,401);
-  assert.equal(calls.length,3);
+  assert.equal(calls.length,4);
 });

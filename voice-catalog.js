@@ -228,7 +228,8 @@
       if (group === 'kids') s = s.replace(/ meal$/,'');
       if (group === 'chef' && /(?:饭|面|芙蓉蛋|米粉|汤)$/.test(s)) { s = '本楼' + s; group = ''; }
       var spec = /^(?:large|small|pint|quart)\s+|^[大小](?:份|碗|号|的)?\s*|\s+(?:large|small|pint|quart)$|[大小](?:份|碗|号|的)$/.exec(s);
-      if (spec && !/^[大小](?:虾|蝦|吃)|^(?:大|小)$/.test(s)) {
+      if (spec && (!/^[大小](?:虾|蝦|吃|\s*shrimp\s*串)|^(?:大|小)$/i.test(s) ||
+          /^[大小][虾蝦](?:[炒抄吵]饭|[捞老佬]面|米粉|炒面|芙蓉蛋)$/.test(s))) {
         size = /大|large|quart/.test(spec[0]) ? '大' : '小';
         s = s.replace(spec[0],'');
       }
@@ -391,7 +392,21 @@
       if (/^(?:sauce|rice|fried rice|lo mein|fries|french fries|薯条|饭|面|炒饭|捞面)$/.test(b.part.term)) return;
       return parts;
     }
-    return {lookup:lookup,join:join,list:list,whole:whole,repair:repair,duplicates:duplicates};
+    // A near match can only propose a real menu item with a compatible
+    // category, pack count and size. The caller still needs a staff tap.
+    function proposal(id,p) {
+      var row = items[id];
+      if (!row || !p || !p.term) return;
+      if (row.group === 'combo' && /：/.test(row.dish.zh)) {
+        if (!/^(combo|lunch)$/.test(p.group)) return;
+        var shrimp = /虾|蝦|shrimp/i.test(p.term);
+        if (shrimp !== (p.group === 'combo')) return;
+      }
+      if (row.group === 'kids' && p.group !== 'kids' && !/超值|value/i.test(p.term)) return;
+      return variant({row:row},p);
+    }
+    return {lookup:lookup,join:join,list:list,whole:whole,repair:repair,duplicates:duplicates,
+      readPart:readPart,proposal:proposal};
   }
   // Registers reuse the same immutable menu throughout each shift.
   var current, cache;

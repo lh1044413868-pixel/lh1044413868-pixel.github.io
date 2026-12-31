@@ -8,6 +8,7 @@ import WcwDialogue from '../../voice-dialogue.js';
 import WcwPlatter from '../../voice-platter.js';
 import WcwFocus from '../../voice-focus.js';
 import queue from '../../voice-queue.js';
+import plan from '../../voice-plan.js';
 import repeat from '../../voice-repeat.js';
 import soda from '../../voice-soda.js';
 import words from '../../words.js';
@@ -21,8 +22,7 @@ const corpus = JSON.parse(read('./short-names.json'));
 const book = words.create(menu, WcwLocal, {});
 const names = hints.create(menu, book);
 
-// Exercise the register's actual precedence (corrections, local parser,
-// partial names, then API). No credentials, network, or order writes.
+// Exercise the register's actual precedence. No credentials, network, or order writes.
 const segment = read('../../staff.js').match(/^  function parseSegment\([\s\S]*?^  \}/m)[0];
 const parse = runInNewContext('(' + segment + ')', {
   window: {WcwLocal,WcwSpoken,WcwDialogue,WcwPlatter,WcwFocus}, book, names, till:{menu},
@@ -46,6 +46,74 @@ function select(id,text) {
   assert.ok(c && c.ids.includes(id),label);
   return names.choice(c,id);
 }
+
+function reviewed(text, ideas = [], original = []) {
+  let calls = 0;
+  const q = queue.create({
+    menu, original, onChange(){}, split:WcwDialogue.split, repeat:repeat.check, soda, parse,
+    review(parts,ctx,done) {
+      calls++;
+      done(null,parts.map(p=>({actions:[],unmatched:[p.text],ideas})));
+    }
+  });
+  q.text(text,false);
+  assert.equal(calls,1,text);
+  assert.equal(q.state().errors.length,0,text);
+  return q;
+}
+
+test('120 misheard Chinese, English and mixed menu names remain findable after cloud review', () => {
+  const examples = JSON.parse(read('./fuzzy-menu.json'));
+  assert.equal(examples.length,120);
+  assert.equal(new Set(examples.map(e=>e.id.split(':')[0])).size,menu.length);
+  for (const {id,text} of examples) {
+    const s = reviewed(text).state();
+    assert.equal(s.actions.length+s.unknown.length,1,text);
+    const choices = s.unknown[0] && s.unknown[0].choices;
+    if (choices) assert.ok(choices.ids.includes(id),text);
+    const a = s.actions[0] || (choices && names.choice(choices,id));
+    assert.ok(a,text);
+    assert.equal(a.id,id,text);
+    assert.equal(a.qty,1,text);
+    assert.ok(a.opt === -1 || all.get(id).o[a.opt],text);
+  }
+});
+
+test('a suggestion known only to the cloud is offered as a choice without being memorized or added', () => {
+  const text = 'zefroli';
+  assert.ok(!reviewed(text).state().unknown[0].choices);
+  const s = reviewed(text,['app:8','invalid:5']).state();
+  assert.equal(s.actions.length,0);
+  assert.equal(s.unknown[0].single,'');
+  assert.deepEqual(s.unknown[0].choices.ids,['app:8']);
+});
+
+test('misheard fries and edits wait for a tap and target only the relevant preview', () => {
+  const q = reviewed('One beef fried rice. 大个改大的。三个小份水饺，加 cheese. 一份春卷。大个不要了。十个水饺。');
+  const s = q.state();
+  const [size,fries,cancel] = s.unknown;
+  assert.deepEqual(s.actions.map(a=>[a.id,a.opt,a.qty]),[['fr:4',-1,1],['app:0',0,1],['app:20',0,1]]);
+  assert.equal(s.unknown.length,3);
+  assert.equal(size.edit.line.id,'fr:4');
+  assert.equal(cancel.edit.line.id,'app:0');
+  assert.equal(fries.choices.fuzzy,true);
+  assert.equal(fries.single,'');
+  const a = names.choice(fries.choices,'app:8');
+  assert.deepEqual([a.id,a.qty,a.opt],['app:8',3,0]);
+  const find = u => plan.editTarget(plan.snapshot(menu,[],q.state().actions),u.edit);
+  assert.equal(find(size),0);
+  q.resolveUnknown(size.key,size.text,[size.edit.action]);
+  assert.equal(find(size),-1);
+  q.resolveUnknown(fries.key,fries.text,[a]);
+  assert.equal(find(cancel),1);
+  q.resolveUnknown(cancel.key,cancel.text,[cancel.edit.action]);
+  assert.equal(find(cancel),-1);
+  assert.equal(q.state().unknown.length,0);
+  assert.deepEqual(q.state().actions.map(a=>[a.id,a.opt,a.qty]),[['fr:4',1,1],['app:20',0,1],['app:8',0,3]]);
+  assert.equal(reviewed('大个不要了',[],[size.edit.line]).state().unknown[0].edit,undefined);
+  assert.equal(names.matcher.heardFries('小份水饺不要加芝士'),undefined);
+  assert.equal(names.matcher.heardFries('十个水饺'),undefined);
+});
 
 test('each menu item has four bilingual short order examples with the correct price option or a selectable alternative', () => {
   assert.deepEqual(Object.keys(corpus).sort(),[...all.keys()].sort());

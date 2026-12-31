@@ -4,6 +4,7 @@
   'use strict';
   var local = typeof module === 'object' && module.exports ? require('./local-order.js') : window.WcwLocal;
   var catalog = typeof module === 'object' && module.exports ? require('./voice-catalog.js') : window.WcwCatalog;
+  var search = typeof module === 'object' && module.exports ? require('./voice-match.js') : window.WcwMatch;
   var skewer = /\b(?:terri?yaki|teri ?yaki|teryaki|tayaki|taiyaki|teyaki)\b|照[烧燒]/i;
   var pieces = /(?:\b(?:pieces?|bottles?|cups?|cans?)\b|[瓶罐听只杯颗])/i;
   var modifiers = /^(?:salt|pepper|ketchup|ice|cheese|sauce|fried|plain|with|without|combo|lunch|large|small|hot|extra|side|spicy|sour|fresh|sweet|soda|辣酱|番茄|胡椒|芝士|套餐|午餐|单点|拼盘|加料|不要|配菜|去冰)$/i;
@@ -180,7 +181,9 @@
       var hit = index && index.lookup(text,false,true);
       if (hit) return {text:text,actions:[],unmatched:[text],nameMatch:true,nameChoices:hit.choices};
     }
-    return {parse:parse,choice:choice,suggest:suggest,duplicates:index && index.duplicates || {}};
+    var api = {parse:parse,choice:choice,suggest:suggest,duplicates:index && index.duplicates || {}};
+    if (search) api.matcher = search.create(menu,book,api);
+    return api;
   }
   var api = {create:create};
   if (typeof module === 'object' && module.exports) module.exports = api;

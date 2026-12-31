@@ -13,7 +13,8 @@
     function state() {
       var errors = [], waiting = 0, preview = view;
       jobs.forEach(function (job, i) {
-        if (job.error) errors.push({id:job.id, number:job.number, error:job.error, text:job.text});
+        if (job.error) errors.push({id:job.id, number:job.number, error:job.error,
+          text:job.record.ai === 'failed' ? job.record.text : job.text});
         else if (i >= index) {
           waiting++;
           // Show staff taps immediately even while earlier audio is uploading.
@@ -170,6 +171,13 @@
       unknown.forEach(function (phrase, i) {
         var u = {key:'unknown-' + job.id + '-' + i, text:phrase, role:role,
           single:!job.part.multi && !job.part.uncertain && !result.actions.length && unknown.length === 1 ? job.text : ''};
+        if (result.editHint && !job.part.uncertain && !result.actions.length && unknown.length === 1) {
+          var target = result.editHint.target, ref = before.refs[target];
+          if (ref && ref.source === -1 && before.focus === target) {
+            u.edit = {key:ref.key,line:copy(before.lines[target]),action:copy(result.editHint)};
+            u.single = '';
+          }
+        }
         if (result.nameChoices) {
           u.choices = result.nameChoices;
           u.single = '';
@@ -198,6 +206,42 @@
         data.actions.every(function (a) { return a.op === 'add'; }) &&
         !/那个|这个|上一|刚才|再来|一样|改|换|不要|取消|它|加一|同样|\b(it|that|another|same|last|more|instead|change|remove|cancel)\b/i.test(job.text));
     }
+    // Uploads can finish in any order. Ask about a whole recording only when
+    // its first sentence reaches the head of the queue with the right ticket.
+    function requestReview(job, ctx, signature) {
+      var record = job.record, settled = false;
+      var steps = jobs.filter(function (step) { return step.record === record; });
+      var parts = steps.map(function (step) {
+        var part = step.part, uncertain = !!part.uncertain || part.role === 'background';
+        return {text:part.chatter || uncertain ? '' : step.text, role:part.role || '',
+          chatter:!!part.chatter, uncertain:uncertain};
+      });
+      parsing = true;
+      record.ai = 'reviewing';
+      function received(error, rows) {
+        if (closed || settled) return;
+        settled = true;
+        parsing = false;
+        // Never apply a shifted or partial response to the wrong sentence.
+        if (!error && (!Array.isArray(rows) || rows.length !== steps.length || steps.some(function (step,i) {
+          var row = rows[i];
+          return !row || !Array.isArray(row.actions) || !Array.isArray(row.unmatched) || !Array.isArray(row.ideas);
+        }))) error = 'ai_invalid';
+        if (error) {
+          job.error = error;
+          record.ai = 'failed';
+        } else {
+          record.ai = 'done';
+          steps.forEach(function (step,i) {
+            step.reviewed = rows[i];
+            step.reviewContext = signature;
+          });
+        }
+        pump();
+      }
+      try { options.review(parts,ctx,received); }
+      catch (err) { if (settled) throw err; received('ai_invalid'); }
+    }
     function requestParse(job, ctx, signature) {
       parsing = true;
       var settled = false;
@@ -214,9 +258,19 @@
         pump();
       }
       try {
-        if (job.part.chatter || job.part.uncertain) {
-          received(null, {text:job.text, actions:[], unmatched:job.part.uncertain ? [job.text] : []});
+        var uncertain = job.part.uncertain || job.part.role === 'background';
+        if (job.part.chatter || uncertain) {
+          received(null, {text:job.text, actions:[], unmatched:uncertain ? [job.text] : []});
         } else {
+          if (job.reviewed) {
+            // A previous retry or even an earlier sentence in this recording
+            // can change target indices. Let the current local dialogue rules
+            // resolve references; never replay an edit against another line.
+            var stale = job.reviewContext !== signature && job.reviewed.actions.some(function (a) {
+              return !a || a.op !== 'add';
+            });
+            job.part.cloud = stale ? {actions:[], unmatched:[job.text], ideas:[]} : copy(job.reviewed);
+          }
           var soda = options.soda && options.soda.parse(menu, ctx, job.text, job.id);
           if (soda) received(null, soda);
           else options.parse(job.text, ctx, job.local, received, job.part);
@@ -229,7 +283,7 @@
       busy = true;
       while (!parsing && index < jobs.length) {
         var job = jobs[index];
-        if (job.error) { index++; continue; }
+        if (job.error || job.record.ai === 'failed') { index++; continue; }
         if (job.record.excluded) {
           // The clerk verified this clip. Don't attach a later ambiguous
           // "that one" to an earlier dish across an unheard gap.
@@ -242,6 +296,10 @@
         if (job.uploading) break;
         var ctx = context(job);
         var signature = JSON.stringify(ctx);
+        if (options.review && !job.manual && !job.local && !job.record.ai) {
+          requestReview(job, ctx, signature);
+          continue;
+        }
         if (!job.result || (job.signature !== signature && !independent(job))) {
           requestParse(job, ctx, signature);
           continue;
@@ -317,7 +375,23 @@
       failed.forEach(function (job) {
         job.error = '';
         job.result = null;
-        if (replacement) {
+        if (job.record.ai === 'failed') delete job.record.ai;
+        if (replacement && options.review) {
+          // The correction replaces the entire input, not just its first
+          // clause. Keep its place in line and leave later recordings intact.
+          var record = job.record, first = jobs.findIndex(function (step) { return step.record === record; });
+          job = jobs[first];
+          while (jobs[first + 1] && jobs[first + 1].record === record) jobs.splice(first + 1,1);
+          delete record.turns;
+          delete record.ai;
+          delete job.reviewed;
+          delete job.reviewContext;
+          job.part = {};
+          job.local = false;
+          job.error = '';
+          job.result = null;
+          expand(job,replacement);
+        } else if (replacement) {
           var wholeClip = !job.text && options.split;
           job.text = replacement;
           job.part = {};

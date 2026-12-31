@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import html from '../index.html';
 import limits from '../voice-limits.js';
-import { understand, translateNote, originalDish } from './ai.mjs';
+import { understand, translateNote, originalDish, reviewOrder } from './ai.mjs';
 import { phoneTranscript } from './speakers.mjs';
 import { prepareWords, syncWords } from './words.mjs';
 
@@ -115,6 +115,22 @@ function ticket(lines) {
   });
 }
 
+function reviewInput(parts) {
+  if (!Array.isArray(parts) || !parts.length || parts.length > 61) throw new Error();
+  let chars = 0;
+  return parts.map(({text, role, uncertain, chatter, hints = []}, i) => {
+    if (typeof text !== 'string' || (chars += text.length) > limits.textChars ||
+        !['','customer','staff','unknown','background'].includes(role) ||
+        typeof uncertain !== 'boolean' || typeof chatter !== 'boolean' ||
+        !Array.isArray(hints) || hints.length > 8 || hints.some(v => !dishIds.has(v))) throw new Error();
+    // Do not pass a bystander's speech to the menu model. Retain the index
+    // locally so that a later instruction cannot target the wrong utterance.
+    if (uncertain || chatter || role === 'background') return {i, text:''};
+    if (!text.trim()) throw new Error();
+    return {i, text:text.trim(), role, hints:[...new Set(hints)]};
+  });
+}
+
 async function route(request, env, path) {
   if (!env.STAFF_PIN || !/^\d{4,12}$/.test(env.STAFF_PIN)) return failure(503, 'unavailable');
   const staff = env.STAFF.getByName('store');
@@ -147,17 +163,23 @@ async function route(request, env, path) {
   if (path !== '/api/order') return session;
   if (!env.OPENAI_API_KEY) return failure(503, 'ai_unavailable');
 
-  let lines, text, audio, note, focus, transcribeOnly = false, phone = false;
+  let lines, text, audio, note, focus, parts, transcribeOnly = false, phone = false;
   try {
     if (type === 'application/json') {
       const data = await (await bounded(request, 65536)).json();
       if (data.transcribeOnly !== undefined || data.speakerMode !== undefined) return failure(400, 'invalid');
       if (typeof data?.translate === 'string') {
+        if (data.reviewParts !== undefined) return failure(400, 'invalid');
         note = data.translate.trim();
         if (!note || note.length > 160) return failure(400, 'invalid');
       } else {
-        text = data.text;
-        if (typeof text !== 'string' || !text.trim() || text.length > limits.textChars) return failure(400, 'invalid');
+        if (data.reviewParts !== undefined) {
+          if (data.text !== undefined) return failure(400, 'invalid');
+          parts = reviewInput(data.reviewParts);
+        } else {
+          text = data.text;
+          if (typeof text !== 'string' || !text.trim() || text.length > limits.textChars) return failure(400, 'invalid');
+        }
         lines = ticket(data.lines === undefined ? [] : data.lines);
         focus = data.focus;
         if (focus !== undefined && (!Number.isInteger(focus) || focus < -1 || focus >= lines.length)) {
@@ -184,6 +206,12 @@ async function route(request, env, path) {
   const current = await staff.session(token, 'check');
   if (current.status !== 200) return current;
   try {
+    if (parts) {
+      const rows = await reviewOrder({key:env.OPENAI_API_KEY, menu, lines, focus, parts});
+      const active = await staff.session(token, 'check');
+      if (active.status !== 200) return active;
+      return {status:200,body:{rows}};
+    }
     if (phone) {
       const transcript = await phoneTranscript(env.OPENAI_API_KEY, audio);
       if (transcript) return {status:200, body:transcript};

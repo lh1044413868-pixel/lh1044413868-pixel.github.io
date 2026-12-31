@@ -6,7 +6,7 @@
 
   function create(book, storage, send, notify, words) {
     var stateKey = 'wcw-word-sync-v1', state, memoryOnly = false;
-    var running = false, closed = false, later, failures = 0, listeners = [];
+    var running = false, closed = false, later, failures = 0, listeners = [], refreshed = 0;
     var key = words.key, safe = words.safe;
 
     function version(n) { return typeof n === 'number' && n >= 0 && n % 1 === 0 && n <= 9007199254740991; }
@@ -31,7 +31,8 @@
       if (state) return;
       // On first use only, merge former device-only entries into empty slots.
       // The server also remembers deletions, even for devices never seen before.
-      state = {version:0, changes:book.list().map(function (r) {
+      var old = book.legacy ? book.legacy() : book.list();
+      state = {version:0, changes:old.map(function (r) {
         return {op:'import', alias:r.alias, id:r.id, ready:r.ready, base:0};
       })};
       persist();
@@ -80,9 +81,11 @@
       send(sent.length ? {changes:sent} : {}, function (error, remote) {
         if (closed) return;
         running = false;
-        if (error || !remote || !version(remote.version) || !Array.isArray(remote.rows) ||
+        if (error || !remote || !version(remote.version) || (book.legacy && remote.version < state.version) || !Array.isArray(remote.rows) ||
             !remote.rows.every(function (r) { return r && safe(r.alias) && typeof r.id === 'string' &&
               book.item(r.id) && typeof r.ready === 'boolean'; })) {
+          if (book.legacy) book.replace([]);
+          refreshed = 0;
           report('offline');
           // No AI request or recording is ever retried here.
           if (state.changes.length) {
@@ -95,9 +98,18 @@
         failures = 0;
         merge(remote, sent);
         if (state.changes.length) { refresh(); return; }
+        refreshed = Date.now();
         report(remote.conflict ? 'conflict' : 'synced');
         done();
       });
+    }
+    function beforeReview(ready) {
+      if (closed) return;
+      // Opening the panel and starting a recording already start a pull.
+      // Wait for it on fast submissions. Refresh again after long recordings.
+      var age = Date.now() - refreshed;
+      if (!running && refreshed && age >= 0 && age < 10000 && !state.changes.length) ready();
+      else refresh(ready);
     }
     function queue(change) {
       read();
@@ -118,7 +130,10 @@
       changes.forEach(function (r) {
         if (!book.item(r.id) || !book.learnable(r.alias, r.corrected)) return;
         if (!r.corrected && book.list().some(function (row) { return row.ready && key(row.alias) === key(r.alias); })) return;
-        if (!book.learn(r.alias, r.id, r.corrected)) memoryOnly = true;
+        if (book.legacy) {
+          // Only the server decides when an entry is ready or superseded.
+          if (r.corrected) book.forget(r.alias);
+        } else if (!book.learn(r.alias, r.id, r.corrected)) memoryOnly = true;
         queue({op:r.corrected ? 'correct' : 'confirm', alias:r.alias, id:r.id});
       });
       if (changes.length) refresh();
@@ -132,10 +147,11 @@
     function stop() {
       closed = true;
       listeners = [];
+      if (book.legacy) book.replace([]);
       clearTimeout(later);
     }
     read();
-    return {learn:learn, forget:forget, refresh:refresh, stop:stop};
+    return {learn:learn, forget:forget, refresh:refresh, beforeReview:beforeReview, stop:stop};
   }
   var api = {create:create};
   if (typeof module === 'object' && module.exports) module.exports = api;

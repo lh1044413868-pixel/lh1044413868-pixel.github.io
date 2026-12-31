@@ -152,7 +152,18 @@
     snapshot(menu, original, result, focusKey);
     return {actions:result, focusKey:focusKey};
   }
-  var api = {context:context, append:append, snapshot:snapshot};
+  // A guessed reference must still point to the same unedited preview,
+  // even if other lines were removed or reordered during review.
+  function editTarget(view,edit) {
+    for (var i = 0; i < view.refs.length; i++) {
+      var ref = view.refs[i], line = view.lines[i], old = edit.line;
+      if (ref.source === -1 && ref.key === edit.key && line.id === old.id &&
+          line.n === old.n && line.opt === old.opt && line.pending === old.pending &&
+          line.note === old.note) return i;
+    }
+    return -1;
+  }
+  var api = {context:context, append:append, snapshot:snapshot, editTarget:editTarget};
   if (typeof module === 'object' && module.exports) module.exports = api;
   else window.WcwPlan = api;
 })();
