@@ -480,7 +480,7 @@
       function register(s, opt) {
         var prev = personal[s];
         if (prev === false || (prev && (prev.id !== r.id || prev.opt !== opt))) personal[s] = false;
-        else personal[s] = {id:r.id, item:item, opt:opt};
+        else personal[s] = {id:r.id, item:item, opt:opt, bare:s === name};
       }
       register(name, item.o.length === 1 ? 0 : -1);
       item.o.forEach(function (o, i) {
@@ -541,6 +541,16 @@
       var foodNotes = ice ? found.filter(function (note) { return note[4] !== 'drink'; }) : found;
       if (q.rest) {
         var dish = dishKey(q), alias = personal[dish];
+        // "Three [learned name for fries] with cheese" uses the priced menu
+        // item. Only a whole fries alias can qualify, never a platter side.
+        if (dictionary && alias === undefined && !map[dish]) {
+          var plain = personal[dish.replace(/(?:with|add|plus|加上?|配)(?:cheese|芝士|起司|奶酪)$/, '')];
+          if (plain && plain.item.en === 'French Fries') {
+            dictionary.matched = true;
+            var size = plain.opt < 0 ? '' : plain.item.o[plain.opt].l.split(' ')[0];
+            dish = size + 'cheesefries';
+          }
+        }
         if (alias === false) { dictionary.matched = true; return unknown(raw); }
         if (alias) dictionary.matched = true;
         var choices = packChoices(q, alias ? [alias] : (map[dish] || [])), first = choices[0];
@@ -552,6 +562,27 @@
           return c.opt !== first.opt || c.item.en !== first.item.en || c.item.zh !== first.item.zh ||
             (c.item !== first.item && JSON.stringify(c.item.o) !== JSON.stringify(first.item.o));
         })) return unknown(raw);
+        // A learned name followed by a kitchen instruction can refer to a
+        // previous portion. An explicit add, count or size still starts a dish.
+        if (alias && alias.bare && !q.qty && found.length && key(raw).indexOf(dish) === 0) {
+          var prior = -1;
+          for (var j = 0; j < lines.length; j++) {
+            var line = lines[j];
+            if (line.id ? line.id !== first.id : line.zh !== first.item.zh || line.en !== first.item.en) continue;
+            if (prior >= 0) return unknown(raw);
+            prior = j;
+          }
+          if (prior >= 0) {
+            if (/^drink:/.test(first.id) ? foodNotes.length : ice) return unknown(raw);
+            if (lines[prior].note && found.some(function (note) { return !note[3]; })) return unknown(raw);
+            a = noteUpdate(lines[prior], prior);
+            if (lines[prior].pending) a.id = first.id;
+            if (!appendNotes(a, found)) return unknown(raw);
+            updatingNote = true;
+            actions.push(a);
+            return;
+          }
+        }
         a = action('add', -1, first.id, first.opt, q.qty || 1);
         if (/^drink:/.test(first.id)) {
           // A trailing kitchen instruction can skip a drink if its food
@@ -620,7 +651,9 @@
             unknown(raw.trim());
           } else clause(raw);
         });
-    if (conflict || (updatingNote && (actions.length !== 1 || unmatched.length))) {
+    // A question mark is a clause boundary above, not evidence of an order.
+    if (conflict || (dictionary && dictionary.matched && /[?？]/.test(text)) ||
+        (updatingNote && (actions.length !== 1 || unmatched.length))) {
       return {text:text, actions:[], unmatched:[text]};
     }
     return {text:text, actions:actions, unmatched:unmatched};

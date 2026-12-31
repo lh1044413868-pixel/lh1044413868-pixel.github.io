@@ -590,7 +590,7 @@
     hide($('safariCopy'), !safari);
     hide($('clipImport'), !reason || !!retryId);
     if (!reason) return;
-    $('openSafari').href = 'https://lh1044413868-pixel.github.io/?ipad=16';
+    $('openSafari').href = 'https://lh1044413868-pixel.github.io/?ipad=19';
     $('micReason').textContent = reason === 'script' ? '录音组件未加载，处理完当前订单后请刷新。' :
       reason === 'insecure' ? '需要通过 HTTPS 打开网站才能使用麦克风。' :
       safari ? (home ? '旧图标无法录音。请用 Safari 打开下方网址，点「分享」再选「添加到主屏幕」。' :

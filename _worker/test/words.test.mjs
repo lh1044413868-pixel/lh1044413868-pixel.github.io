@@ -197,6 +197,49 @@ test('kitchen notes stay with the correct portions and outside the dictionary', 
   assert.deepEqual(split.actions.map(a => [a.zh, a.en]), [['不要葱', 'No Scallions'], ['少油', 'Less Oil']]);
 });
 
+test('a learned plain fries name accepts cheese without changing its size, count or platter rules', () => {
+  const book = device().open();
+  book.learn('薯调','app:7',true);
+  book.learn('fren fry','app:7',true);
+  assert.deepEqual(choices(book.resolve('三个薯调加 cheese',[])),[['app:8',3,-1]]);
+  assert.deepEqual(choices(book.resolve('three small fren fry with cheese',[])),[['app:8',3,0]]);
+  const large = book.resolve('两份大薯调加芝士加番茄酱',[]);
+  assert.deepEqual(choices(large),[['app:8',2,1]]);
+  assert.equal(large.actions[0].en,'Ketchup');
+  assert.equal(order.apply(menu,[],large.actions).subtotal,13.50);
+  assert.deepEqual(choices(book.resolve('三个薯调',[])),[['app:7',3,-1]]);
+  for (const phrase of ['四只鸡翅配薯调加芝士','one chicken wing platter with fren fry with cheese','不要薯调加芝士']) {
+    assert.equal(book.resolve(phrase,[]),null,phrase);
+  }
+});
+
+test('a learned name plus a note is scoped to a single prior line unless the customer orders more', () => {
+  const book = device().open();
+  book.learn('知识薯条','app:8',true);
+  book.learn('chiz fries','app:8',true);
+  book.learn('雪毕','drink:1',true);
+  const ticket = order.apply(menu, [], local.parse(menu, [], '一份春卷，小芝士薯条，雪碧').actions);
+  const copy = JSON.stringify(ticket.lines);
+  for (const phrase of ['知识薯条不要番茄酱','CHIZ FRIES no ketchup']) {
+    const parsed = book.resolve(phrase,ticket.lines);
+    assert.deepEqual(parsed.actions.map(a=>[a.op,a.target,a.qty,a.en]),[['update',1,0,'No Ketchup']]);
+    const updated = order.apply(menu,ticket.lines,parsed.actions);
+    assert.equal(updated.subtotal,ticket.subtotal);
+    assert.equal(updated.lines[1].note,'不要番茄酱 / No Ketchup');
+    assert.equal(book.resolve('知识薯条加番茄酱',updated.lines).actions.length,0);
+    const both = ticket.lines.concat({...ticket.lines[1],opt:'大 Lg'});
+    assert.deepEqual(book.resolve(phrase,both).unmatched,[phrase]);
+  }
+  assert.equal(JSON.stringify(ticket.lines),copy);
+  assert.deepEqual(choices(book.resolve('知识薯条加番茄酱',[])),[['app:8',1,-1]]);
+  assert.deepEqual(choices(book.resolve('再来一份小知识薯条加番茄酱',ticket.lines)),[['app:8',1,0]]);
+  assert.deepEqual(choices(book.resolve('two large chiz fries with ketchup',ticket.lines)),[['app:8',2,1]]);
+  assert.deepEqual(book.resolve('雪毕去冰',ticket.lines).actions.map(a=>[a.op,a.target,a.zh]),[['update',2,'去冰']]);
+  for (const phrase of ['知识薯条？','chiz fries?', '取消知识薯条？']) {
+    assert.deepEqual(book.resolve(phrase,ticket.lines).unmatched,[phrase]);
+  }
+});
+
 test('extra dishes and side instructions cannot become a single alias', () => {
   const book = device().open();
   for (const [alias, id] of [['叉休凡再要可乐', 'fr:2'], ['鸡翅带薯条', 'platter:0'], ['鸡翅搭薯条', 'platter:0']]) {

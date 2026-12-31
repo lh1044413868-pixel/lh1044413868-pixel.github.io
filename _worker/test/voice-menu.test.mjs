@@ -260,6 +260,27 @@ function reviewSession(decisions) {
   return {q,requests};
 }
 
+test('a cloud pronunciation keeps the AI review and applies a named condiment once, including to an unsized dish', t => {
+  const saved = book.list();
+  t.after(() => book.replace(saved));
+  book.replace([{alias:'知识薯条',id:'app:8',ready:true},{alias:'chiz fries',id:'app:8',ready:true}]);
+  const {q,requests} = reviewSession({'知识薯条':['app:7',1]});
+  q.text('知识薯条',false);
+  q.text('一份春卷',false);
+  q.text('chiz fries no ketchup',false);
+  assert.deepEqual(q.state().actions.map(a=>[a.id,a.qty,a.opt,a.zh,a.en]),[
+    ['app:8',1,-1,'不要番茄酱','No Ketchup'],['app:0',1,0,'','']
+  ]);
+  assert.equal(q.state().unknown.length,0);
+  q.text('那个改大的',false);
+  assert.equal(q.state().actions[0].opt,1);
+  q.text('知识薯条？',false);
+  assert.equal(q.state().actions.length,2);
+  assert.equal(q.state().unknown.length,1);
+  assert.equal(requests.length,5);
+  assert.equal(q.state().errors.length,0);
+});
+
 test('a contextual model decision plus a matching near name enters review without teaching an alias', () => {
   const cases = [
     ['两份虾抄饭','fr:5',2,-1],['虾抄饭','fr:5',1,-1],['介兰鸡套餐','combo:0',1,0],
