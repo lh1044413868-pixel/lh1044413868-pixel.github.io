@@ -392,6 +392,8 @@
   function parseSegment(input, ctx, localOnly, done, part) {
     var dialogue = window.WcwDialogue;
     var ai = part && part.cloud, matcher = names && names.matcher;
+    var qualified = ai && matcher && matcher.qualify(input,ctx.nameStart);
+    if (qualified) { done(null,qualified); return; }
     var uncertainEdit = ai && /^(?:大个|内个|哪格|大哥|那哥|辣个|纳个)\s*((?:改成?|换成?)\s*[大小](?:的|份|号)?|不要了|取消了?)$/.exec(input);
     if (uncertainEdit) {
       var check = {text:input,actions:[],unmatched:[input]};

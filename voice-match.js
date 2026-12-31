@@ -95,6 +95,27 @@
       if (c) result.nameChoices = c;
       return result;
     }
+    // A pause can leave a size after a phonetic candidate ("鸡老面。小的").
+    // Narrow that question, never apply the size to a different ticket line.
+    function qualify(input,previous) {
+      if (!previous || !previous.unsized) return;
+      var m = /^(?:(?:那个|那份)?(?:改成?|换成?|要)?\s*([大小])(?:份|号|碗)?的?|(?:make (?:it|that) )?(small|large)(?: size)?)$/i.exec(input);
+      if (!m) return;
+      var p = term(previous.text);
+      if (!p || p.size || p.qty !== previous.qty) return;
+      p.size = m[1] || (/^small$/i.test(m[2]) ? '小' : '大');
+      var c = {ids:[],qty:p.qty,size:p.size,actions:{},name:'',fuzzy:true};
+      previous.unsized.forEach(function (id) {
+        var a = index.proposal(id,p);
+        if (!a || a.opt < 0 || a.qty !== p.qty || a.zh || a.en) return;
+        c.ids.push(id);
+        c.actions[id] = a;
+      });
+      if (!c.ids.length) return;
+      var result = question(previous.text + '，' + input,c);
+      result.joinedKey = previous.key;
+      return result;
+    }
     function ranked(match,cloud) {
       var c = match && match.nameChoices;
       if (!c || !cloud) return match;
@@ -155,7 +176,7 @@
       }
       return cloud;
     }
-    return {suggest:suggest,hints:hints,ranked:ranked,resolve:resolve,question:question,heardFries:heardFries};
+    return {suggest:suggest,hints:hints,ranked:ranked,resolve:resolve,question:question,heardFries:heardFries,qualify:qualify};
   }
   var api = {create:create};
   if (common) module.exports = api;

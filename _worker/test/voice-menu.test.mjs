@@ -79,6 +79,28 @@ test('120 misheard Chinese, English and mixed menu names remain findable after c
   }
 });
 
+test('a spoken size after a fuzzy name keeps the count and narrows the question without touching earlier dishes', () => {
+  for (const [text,id,opt] of [
+    ['两份鸡老面，小的','lm:3',0],['两份虾抄饭。大的','fr:5',1],['两份鸡老面，改小份','lm:3',0]
+  ]) {
+    const s = reviewed('一份大云吞汤。' + text).state();
+    assert.deepEqual(s.actions.map(a=>[a.id,a.qty,a.opt]),[['soup:0',1,1]],text);
+    assert.equal(s.unknown.length,1,text);
+    const c = s.unknown[0].choices;
+    assert.deepEqual(c.ids,[id]);
+    const a = names.choice(c,id);
+    assert.deepEqual([a.qty,a.opt],[2,opt]);
+    assert.equal(s.unknown[0].single,'');
+  }
+  const q = reviewed('两份鸡老面');
+  q.text('小的',false);
+  assert.equal(q.state().unknown.length,1);
+  assert.equal(q.state().unknown[0].choices.actions['lm:3'].opt,0);
+  const other = reviewed('两份鸡老面。一份虾炒饭。小的').state();
+  assert.equal(other.unknown[0].choices.size,'');
+  assert.deepEqual(other.actions.map(a=>[a.id,a.opt]),[['fr:5',0]]);
+});
+
 test('a suggestion known only to the cloud is offered as a choice without being memorized or added', () => {
   const text = 'zefroli';
   assert.ok(!reviewed(text).state().unknown[0].choices);

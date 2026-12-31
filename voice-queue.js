@@ -181,9 +181,15 @@
         if (result.nameChoices) {
           u.choices = result.nameChoices;
           u.single = '';
-          if (u.choices.name && !job.part.uncertain) {
+          var c = u.choices;
+          var unsized = c.fuzzy && !c.size && c.actions && c.ids.filter(function (id) {
+            var a = c.actions[id];
+            return a && a.opt === -1 && a.qty === c.qty && !a.zh && !a.en;
+          });
+          if ((c.name || unsized && unsized.length) && !job.part.uncertain) {
             view.nameStart = {key:u.key, text:phrase, name:u.choices.name, qty:u.choices.qty, size:u.choices.size,
               role:role || '', number:job.number, turn:job.part.turn, multi:job.part.multi};
+            if (unsized && unsized.length) view.nameStart.unsized = unsized;
           }
         }
         view.unknown.push(u);
