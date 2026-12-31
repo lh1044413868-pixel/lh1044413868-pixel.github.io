@@ -189,7 +189,8 @@
           if (group === 'ygm') { add(food+'酱面'); add(shortName+' yat'); add(shortName+' yat mein'); }
           if (group === 'efy') {add(shortName+' foo young');if (food==='叉烧') add('猪肉芙蓉蛋');}
           if (group === 'cm' && food === '叉烧') add('猪肉炒面');
-          if (group === 'fr') {add(shortName+' rice'); add(shortFood+'炒');}
+          // Plain rice is white rice. Only "plain fried rice" names 净炒饭.
+          if (group === 'fr') {if (food !== '净') add(shortName+' rice'); add(shortFood+'炒');}
           if (group === 'lm') add(shortName+' noodles');
           if (group === 'mf') {add(food+'炒米粉');if (food==='星洲'){ add('新加坡米粉'); add('Singapore noodles'); }}
         }

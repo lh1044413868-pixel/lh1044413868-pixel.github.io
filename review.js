@@ -32,6 +32,32 @@
     }
   }
 
+  // The lunch and dinner combinations for lo mein and egg foo young share
+  // a menu ID but use different proteins. Compare the actual option's dish.
+  function baseName(item, opt) {
+    var parts = /^(.+)：(.+)（套餐）\s*\/\s*(.+)（午餐）$/.exec(item.zh);
+    if (!parts) return item.zh.replace(/(?:特惠餐盒|午餐)$/, '');
+    var kind = item.o[opt] && item.o[opt].l.split(' ')[0];
+    if (kind === '套餐' || kind === '午餐') return parts[kind === '套餐' ? 2 : 3] + parts[1];
+  }
+
+  function variantsFor(menu, a, item) {
+    if (!item || a.op !== 'add' || !a.inferred || !Array.isArray(a.variants)) return;
+    var name = baseName(item, a.opt), seen = Object.create(null), list = [], current = false;
+    if (!name) return;
+    a.variants.forEach(function (v) {
+      if (!v || typeof v.id !== 'string' || typeof v.opt !== 'number' || v.opt < 0 || v.opt % 1 !== 0) return;
+      var dish = lookup(menu, v.id), o = dish && dish.o[v.opt];
+      if (!o || baseName(dish, v.opt) !== name) return;
+      var label = /^meal:/.test(v.id) ? '餐盒' : o.l.split(' ')[0];
+      if (!/^(小|大|餐盒|套餐|午餐)$/.test(label) || v.label !== label || seen[label]) return;
+      seen[label] = true;
+      if (a.id === v.id && (a.opt === v.opt || a.opt === -1)) current = true;
+      list.push({id:v.id, opt:v.opt, item:dish, label:label});
+    });
+    if (current && list.length > 1) return list;
+  }
+
   function mount(container, menu, lines, proposal, onChange, reviewSeasoning) {
     container.textContent = '';
     var actions = JSON.parse(JSON.stringify(proposal.actions));
@@ -111,12 +137,13 @@
       row.className = baseClass;
       var head = node(row, 'div', 'head');
       if (mixed) node(head, 'span', 'tag', adding ? '新增' : removing ? '取消' : '修改');
-      var name = a.inferred && !locked ? button(head,'name rv-inferred','',null,
-        'AI 识别为' + item.zh + '，点此纠正菜名') : node(head, 'div', 'name');
-      node(name, 'strong', 'zh', item ? item.zh : '无法匹配菜品');
-      if (item) node(name, 'span', 'en', item.en);
-      if (a.inferred && !locked) node(name, 'span', 'inferred-label', 'AI · 点此改菜');
-      var label = item ? item.zh : '这项';
+      var variants = !locked && variantsFor(menu, a, item);
+      var label = variants ? baseName(item, a.opt) : item ? item.zh : '这项';
+      var name = item && a.inferred && !locked ? button(head,'name rv-inferred','',null,
+        'AI 识别为' + label + '，点此纠正菜名') : node(head, 'div', 'name');
+      var zh = node(name, 'strong', 'zh', item ? item.zh : '无法匹配菜品');
+      var en = item && node(name, 'span', 'en', item.en);
+      if (item && a.inferred && !locked) node(name, 'span', 'inferred-label', 'AI · 点此改菜');
       var tools = !locked && addEditor(row, a, label, i);
 
       if (old) {
@@ -134,7 +161,7 @@
       // Only a deliberate edit can move the next spoken follow-up to this row.
       function edited() { changed(null, removing ? null : a.key); }
       if (!locked && adding && reviewSeasoning) reviewSeasoning(tools, row, a, edited);
-      var options = node(row, 'div', 'options'), choices = [], toggle, expanded = false;
+      var options = node(row, 'div', 'options'), choices = [], toggle, category, expanded = false;
       function choose(i) {
         a.opt = i;
         a.optionChosen = true;
@@ -162,6 +189,20 @@
           platter ? '已识别 · 停止后选拼盘配餐' : '已识别 · 停止后选规格';
       } else if (removing) {
         options.textContent = '取消份数';
+      } else if (variants) {
+        category = node(row, 'span', 'category');
+        category.setAttribute('aria-live', 'polite');
+        variants.forEach(function (v) {
+          var unit = money(v.item.o[v.opt].p);
+          var choice = button(options, 'opt', v.label, function () {
+            item = v.item;
+            a.id = v.id;
+            a.remember = false;
+            choose(v.opt);
+          }, label + ' ' + v.label + ' ' + unit);
+          node(choice, 'span', 'unit', ' ' + unit);
+          choices.push(choice);
+        });
       } else if (item.o.length === 1) {
         options.textContent = optionText(item.o[0]) + '/份';
       } else {
@@ -187,7 +228,26 @@
       function updateOptions(selected) {
         row.className = baseClass + (selected ? '' : ' rv-needs-size');
         options.className = 'rv-options' + (choices.length ? ' rv-choices' : '') +
-          (toggle ? ' rv-many' : '') + (selected ? '' : ' rv-missing');
+          (toggle ? ' rv-many' : '') + (variants ? ' rv-variants' : '') + (selected ? '' : ' rv-missing');
+        if (variants) {
+          // Keep the same DOM buttons and editor while the priced item changes.
+          var title = item;
+          if (/：/.test(item.zh)) variants.some(function (v) {
+            if (v.item.zh !== label) return false;
+            title = v.item;
+            return true;
+          });
+          zh.textContent = title.zh;
+          en.textContent = title.en;
+          category.textContent = '请选择规格';
+          variants.forEach(function (v, i) {
+            var active = a.id === v.id && a.opt === v.opt;
+            choices[i].setAttribute('aria-pressed', String(active));
+            if (active) category.textContent = (/^[小大]$/.test(v.label) ? '单点 · ' + v.label + '份' : v.label) +
+              ' ' + money(v.item.o[v.opt].p) + '/份';
+          });
+          return;
+        }
         if (toggle) {
           toggle.hidden = !selected;
           options.hidden = !!selected && !expanded;

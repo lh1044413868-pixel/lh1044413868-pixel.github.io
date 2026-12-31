@@ -3,6 +3,7 @@ import local from '../local-order.js';
 import clauses from '../voice-clauses.js';
 import {platterIssue} from './platter.mjs';
 import {reviewAddAllowed} from './review-guard.mjs';
+import context from '../voice-context.js';
 import limits from '../voice-limits.js';
 
 const maxActions = 60;
@@ -691,7 +692,10 @@ const reviewInstructions = `
 • lines 为录音开始前的账单及待选项，target 只指这些行。后句对本次刚说的菜作修改时，留给收银台按顺序应用，原修改短语写入本句 unmatched，不要修改前一句输出，不能猜旧行。
 • 先通读整段再判断每个菜名。本次复核按以下规则处理近音。把听写当作发音线索，允许中英混说、同音错字、音节漏读和连读。对照中英文菜单，比较最可能的菜与其他解释，多读一遍近音。意思清楚的近音和简称直接给 add，别因为拼写不同就要求店员选择。保留原文 source，不能自行改写。
 • 每行 named 表示是否明确点了单独一道菜单菜品。菜名能确定、数量清楚、只有一个 add 时填 true，即使没说大小也能确定菜名，此时仍用 opt=-1。先依据本句中的主料、做法、拼盘、餐盒、套餐、午餐等，再用同一人紧邻的补充词消歧。比如紧跟一句“小的”可以排除只有套餐和午餐的同名菜，大小留给下一句处理。没有提额外配菜、加肉或配薯条时，优先完整对应的基本菜，不补任何额外收费的东西。只有一个候选也可能是错的。
-• 切勿从相邻的另一道菜借用数量、规格、肉类、饮料品牌或套餐类型。类别词不足、同名多款没有消歧证据、只有部分原料、包装件数不明、多人复述不清时 named=false，不要猜。未解决的短语留在 unmatched，并给 ideas 填入至多四个可能的菜单编号。修改、取消、闲聊、调料、多个动作等也一律 named=false。
+• 区分完整基本菜和额外选项。近音能完整对应一道普通主菜，其他候选只是同菜的套餐、午餐、餐盒时，优先按普通主菜 named=true，opt=-1，收银台会同时显示可切换的类别。明确说了套餐、午餐、餐盒、拼盘、儿童餐的必须严格按限定选。如果菜单上只有跨类别或跨主料的猜测，不要补选。单独说 wings 不能默认成拼盘或散点。
+• compare 列出候选的分类和实际菜名。base 是检索到的基本款，对照原句确认完整读音后再选。Cheese steak 没说卷、长堡、薯条时是普通芝士牛肉堡，Rice and gravy 没指明肉类时是白饭配汁，Funnel cake 不带 fries 时是漏斗蛋糕。Plain rice 是白饭，Plain fried rice 才是净炒饭。相同中英文和规格的重复编号优先用基本分类。儿童餐明确点了菜未说配餐仍应 named=true，opt=-1。明确点了哪一种汤但没说大小仍应 named=true。
+• series 表示同一个人连续列举时有多句明确菜名支持的类别，需结合实际前后句核实。连续报几种 fried rice，中间只说某种肉加 rice 可以省略 fried。noodles 在连续的汤或捞面中意义不同。连续点饮料时颜色可指相应柠檬水。连续同主料的并列做法仅在两边都明确同主料时才可省略主料。核实后应按该类别返回一个 add 和 named=true，汤里的面或饭由收银台按原话补备注。不要从其他菜借用数量、规格、饮料品牌、包装、套餐类型。没有 series 时不要从一侧相邻菜借用主料。series 不能覆盖原话或补全不同说话人的话。
+• 类别词不足、同名多款没有消歧证据、只有部分原料、包装件数不明、多人复述不清时 named=false，不要猜。饺子的8/10个装和蒸虾的21/23只装不能凭邻菜决定。未解决的短语留在 unmatched，并给 ideas 填入至多四个可能的菜单编号。修改、取消、闲聊、调料、多个动作等也一律 named=false。
 • 无把握、非菜名、调料、取消、过敏、指令或闲聊不能猜成菜名。ideas 仅用于点选，已确定的菜不再列为候选。备注不能丢掉否定词。不要输出价格或其他信息。
 • 每行独立判断 named。把 text 和 reading 的中文读音逐字对比，忽略声调及儿化，英文也按发音理解。如果整句发音、主料和做法都对应，同音错字就按正常点菜返回 named=true、一个 add、空 unmatched 和空 ideas。例如“来两份共爆鸡”可识别宫保鸡，不需要再核对那个错字。仅前缀或配料对得上不够，例如“披萨”不能当披萨卷。reading 只是检索结果，不是用户的话。没有 reading 也应对照完整菜单。前后有其他不确定行不影响本行。
 • 菜名确定不代表规格确定。没有说大小时，多规格填 opt=-1、spoken=""。大小或类别在后一句时，只用它消歧，在原行保留待选规格，后一句单独留给收银台处理。最后逐项检查 i 与原顺序、份数、规格、否定词是否对应。
@@ -702,6 +706,8 @@ export async function reviewOrder({key, menu, lines = [], focus = -1, parts}) {
   const active = parts.filter(p => p.text);
   const rows = parts.map(p => ({actions:[],unmatched:p.text ? [p.text] : [],ideas:[]}));
   if (!active.length) return rows;
+  const groups = context.groups(parts);
+  const sections = new Map(menu.map(c=>[c.id,c.zh]));
   const source = active.map(p => {
     const part = {...p,text:spoken.normalize(p.text)};
     // Supply a pronunciation reference beside the transcript rather than
@@ -709,6 +715,21 @@ export async function reviewOrder({key, menu, lines = [], focus = -1, parts}) {
     // Titles are looked up here and never taken from client-supplied labels.
     const one = p.hints && p.hints.length === 1 && dishes.get(p.hints[0]);
     if (one) part.reading = one.zh + ' / ' + one.en;
+    const ids = (p.hints || []).filter(id=>dishes.has(id));
+    if (ids.length > 1) {
+      part.compare = ids.map(id=>{
+        const d = dishes.get(id);
+        return id + ' ' + sections.get(id.split(':')[0]) + ' · ' + d.zh + ' / ' + d.en;
+      });
+      const base = ids.filter(id=>!/^(?:combo|meal|platter|kids):/.test(id));
+      if (base.length === 1 && ids.every(id=>id === base[0] || /^(?:combo|meal):/.test(id))) part.base = base[0];
+      for (const [id,extra] of [['steak:2',['app:4','steak:5','steak:7']],['side:1',['side:2','side:3','side:4','side:5']],['ice:3',['ice:4']]]) {
+        if (ids.includes(id) && ids.every(other=>other === id || extra.includes(other))) part.base = id;
+      }
+    }
+    const section = groups[p.i];
+    const neighbors = section && ids.filter(id=>id.split(':')[0] === section);
+    if (neighbors && neighbors.length === 1) part.series = sections.get(section) + ' · ' + neighbors[0];
     return part;
   });
   const combined = source.map(p=>p.text).join('\n');

@@ -249,6 +249,13 @@
       // An isolated count needs its noun. Repeating that same count before
       // the noun is a hesitation. Different counts may be a correction.
       if (count && count[0] === value) {
+        // A final pack size belongs to the preceding dumplings or steamed
+        // shrimp. Keep both phrases for the menu's package check.
+        if (!next && result.length && /(?:蒸虾|水饺|水矫|煎饺|蒸饺|饺子|dumplings?|steamed shrimps?)$/i.test(result[result.length-1]) &&
+            /^(?:(?:八|十|二十一|二十三|8|10|21|23)\s*[个颗只]|(?:eight|ten|twenty[ -](?:one|three)|8|10|21|23)\s*pieces?)$/i.test(value)) {
+          result.push(value);
+          continue;
+        }
         if (!next) return [text];
         var again = number.exec(next.value);
         if (again) {

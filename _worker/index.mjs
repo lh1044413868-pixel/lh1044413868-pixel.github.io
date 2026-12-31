@@ -118,16 +118,17 @@ function ticket(lines) {
 function reviewInput(parts) {
   if (!Array.isArray(parts) || !parts.length || parts.length > 61) throw new Error();
   let chars = 0;
-  return parts.map(({text, role, uncertain, chatter, hints = []}, i) => {
+  return parts.map(({text, role, uncertain, chatter, hints = [], turn}, i) => {
     if (typeof text !== 'string' || (chars += text.length) > limits.textChars ||
         !['','customer','staff','unknown','background'].includes(role) ||
         typeof uncertain !== 'boolean' || typeof chatter !== 'boolean' ||
+        (turn !== undefined && (!Number.isSafeInteger(turn) || turn < 0 || turn > 10000)) ||
         !Array.isArray(hints) || hints.length > 8 || hints.some(v => !dishIds.has(v))) throw new Error();
     // Do not pass a bystander's speech to the menu model. Retain the index
     // locally so that a later instruction cannot target the wrong utterance.
     if (uncertain || chatter || role === 'background') return {i, text:''};
     if (!text.trim()) throw new Error();
-    return {i, text:text.trim(), role, hints:[...new Set(hints)]};
+    return {i, text:text.trim(), role, hints:[...new Set(hints)], turn};
   });
 }
 

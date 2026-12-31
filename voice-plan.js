@@ -120,9 +120,22 @@
       var next = previous ? copy(previous) : {};
       if (!keep) {
         delete next.inferred;
+        delete next.variants;
         delete next.phrase;
         delete next.remember;
         delete next.corrected;
+      }
+      if (a.inferred) {
+        // A spoken category correction replaces the whole focused guess.
+        // Never carry an old pronunciation or a previous price selection.
+        check(previous && previous.op === 'add' && previous.inferred && !previous.corrected && !previous.remember &&
+          !previous.optionChosen && focusKey === ref.key && before.pending && !before.note &&
+          a.qty === 0 && a.id && !a.zh && !a.en);
+        next = {inferred:true, remember:false};
+        if (previous.variants) {
+          check(previous.variants.some(function (v) { return v.id === a.id && v.opt === a.opt; }));
+          next.variants = copy(previous.variants);
+        }
       }
       next.key = focusKey = key;
       next.op = ref.source === -1 ? 'add' : 'update';

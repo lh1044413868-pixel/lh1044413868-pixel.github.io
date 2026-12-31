@@ -378,17 +378,23 @@
     if (usePhone === undefined ? phone : usePhone) data.append('speakerMode', '1');
     send(data, callback);
   }
-  function reviewRecording(parts, ctx, done) {
+  function reviewRecording(parts, ctx, done, turns) {
     // Send one complete sequence, without audio, prices or a copy of the
     // pronunciation library. Search results are hints for the menu model.
     var joined = parts.length && names.matcher && names.matcher.continuation(ctx.nameStart,parts[0].text);
     var input = parts.map(function (p,i) {
       var phrase = !i && joined || p.text;
       var hints = phrase && names.matcher ? names.matcher.hints(phrase) : [];
-      return {text:phrase,role:p.role,chatter:p.chatter,uncertain:p.uncertain,hints:hints};
+      var item = {text:phrase,role:p.role,chatter:p.chatter,uncertain:p.uncertain,hints:hints};
+      if (turns && turns[i] !== undefined && turns.some(function (turn) {return turn !== turns[0];})) item.turn = turns[i];
+      return item;
     });
+    var groups = names.matcher && names.matcher.groups ? names.matcher.groups(input) : [];
     send({reviewParts:input,lines:ctx.lines,focus:ctx.focus}, function (error, result) {
       var rows = result && result.rows;
+      if (!error && Array.isArray(rows)) rows.forEach(function (row,i) {
+        if (row && groups[i] && !(groups[i] === 'drink' && ctx.sodas && ctx.sodas.length)) row.series = groups[i];
+      });
       if (!error && joined && rows && rows[0]) rows[0].continuation = {key:ctx.nameStart.key,text:joined};
       done(error, rows);
     });
@@ -396,6 +402,15 @@
   function parseSegment(input, ctx, localOnly, done, part) {
     var dialogue = window.WcwDialogue;
     var ai = part && part.cloud, matcher = names && names.matcher;
+    if (ai && matcher && !part.stale && ctx.nameStart && (!ai.continuation ||
+        ai.continuation.key === ctx.nameStart.key && matcher.continuation(ctx.nameStart,input) === ai.continuation.text)) {
+      var supplement = matcher.qualify(input,ctx.nameStart);
+      if (supplement && (!ai.continuation || ctx.nameStart.inferred || ctx.nameStart.packs ||
+          ctx.nameStart.lemonades || ctx.nameStart.kinds && supplement.actions.length)) {
+        done(null,supplement);
+        return;
+      }
+    }
     if (ai && ai.continuation && matcher) {
       var prior = ctx.nameStart;
       if (!part.stale && prior && prior.key === ai.continuation.key &&
@@ -417,8 +432,6 @@
       done(null,{text:input,actions:[],unmatched:[input],nameMatch:true});
       return;
     }
-    var qualified = ai && matcher && matcher.qualify(input,ctx.nameStart);
-    if (qualified) { done(null,qualified); return; }
     var uncertainEdit = ai && /^(?:大个|内个|哪格|大哥|那哥|辣个|纳个)\s*((?:改成?|换成?)\s*[大小](?:的|份|号)?|不要了|取消了?)$/.exec(input);
     if (uncertainEdit) {
       var check = {text:input,actions:[],unmatched:[input]};
@@ -440,12 +453,13 @@
     var platter = !ref && window.WcwPlatter && window.WcwPlatter.parse(till.menu, ctx, clean);
     var learned = !ref && book.resolve(clean, ctx.lines);
     function useDecision(choices) {
-      if (!ai || !matcher || ref || learned || !ai.recognized) return false;
-      var result = matcher.decide(input,ai,choices,part);
+      if (!ai || !matcher || ref || learned) return false;
+      var result = matcher.decide(input,ai,choices,part) ||
+        matcher.literal && matcher.literal(input,ai,choices,part);
       if (!result) return false;
       // One manually corrected, isolated name remains learnable. A model
       // inference alone, even when confirmed, cannot teach a pronunciation.
-      if (result.actions.length && !part.multi) {
+      if (result.actions.length && !part.multi && !result.contextual) {
         var phrase = book.extract(input), a = result.actions[0];
         if (phrase && phrase.qty === a.qty && book.learnable(phrase.alias,true)) a.phrase = phrase;
       }
@@ -461,7 +475,8 @@
     }
     if (platter) {
       if (!platter.actions.length && useDecision()) return;
-      if (matcher && !platter.actions.length && platter.unmatched.length && !ctx.lines.length) {
+      if (matcher && !platter.actions.length && platter.unmatched.length &&
+          (!ctx.lines.length || /(?:拼盘儿?|platt?er)$/i.test(clean))) {
         var nearby = matcher.suggest(clean,ai && ai.ideas);
         if (nearby) { done(null,matcher.question(input,nearby)); return; }
       }
@@ -590,7 +605,7 @@
     hide($('safariCopy'), !safari);
     hide($('clipImport'), !reason || !!retryId);
     if (!reason) return;
-    $('openSafari').href = 'https://lh1044413868-pixel.github.io/?ipad=19';
+    $('openSafari').href = 'https://lh1044413868-pixel.github.io/?ipad=20';
     $('micReason').textContent = reason === 'script' ? '录音组件未加载，处理完当前订单后请刷新。' :
       reason === 'insecure' ? '需要通过 HTTPS 打开网站才能使用麦克风。' :
       safari ? (home ? '旧图标无法录音。请用 Safari 打开下方网址，点「分享」再选「添加到主屏幕」。' :

@@ -250,7 +250,13 @@ function reviewSession(decisions) {
       const rows = Array.from(payload.reviewParts,p=>{
         const info = decisions[p.text];
         const row = {actions:[],unmatched:[p.text],ideas:[]};
-        if (info) row.recognized = {id:info[0],qty:info[1]};
+        if (info) {
+          row.recognized = {id:info[0],qty:info[1]};
+          if (info[2] !== undefined) {
+            row.actions.push({op:'add',id:info[0],target:-1,qty:info[1],opt:info[2],zh:'',en:''});
+            row.unmatched = [];
+          }
+        }
         return row;
       });
       done(null,{rows});
@@ -356,4 +362,99 @@ test('the model cannot force a side, assumed size, ingredient, or addition from 
   assert.equal(d(text,{...c,recognized:undefined},null,{}),undefined);
   assert.equal(d(text,c,{ids:['fr:5'],separate:[]},{}),undefined);
   assert.equal(names.matcher.suggest('一份鸡翅拼盘配芝士薯条'),null);
+});
+
+test('a reviewed base name keeps its category open, with the right lunch protein and no extra order', () => {
+  for (const [text,id,qty,follow,expected,opt] of [
+    ['两份鸡老面','lm:3',2,'我要特惠餐盒','meal:2',0],
+    ['鸡肉 lo mein','lm:3',1,'午餐的','combo:9',1],
+    ['shrimp lo main','lm:5',1,'要套餐','combo:9',0],
+    ['虾芙容蛋','efy:4',1,'做午餐','combo:17',0],
+    ['两份 beef 西兰花','beef:0',2,'做午餐','combo:1',1],
+    ['芥兰机','ck:0',1,'改大的','ck:0',1]
+  ]) {
+    const {q,requests} = reviewSession({[text]:[id,qty,-1]});
+    q.text(text,false);
+    const first = q.state(), a = first.actions[0];
+    assert.deepEqual([a.id,a.qty,a.opt,a.inferred,a.remember],[id,qty,-1,true,false],text);
+    assert.ok(a.variants.some(v=>v.id===expected && v.opt===opt),text);
+    if (id==='lm:3') assert.ok(!a.variants.some(v=>v.id==='combo:9' && v.opt===0));
+    q.adopt(first.actions,first.focusKey,first.unknown,first.repeats,first.blocked);
+    q.text(follow,false);
+    assert.equal(requests.length,2);
+    const s=q.state();
+    assert.equal(s.errors.length+s.unknown.length,0,text);
+    assert.deepEqual(s.actions.map(x=>[x.id,x.qty,x.opt]),[[expected,qty,opt]],text);
+    assert.equal(s.actions[0].remember,false);
+  }
+});
+
+test('the same spoken name can be soup or lo mein and carries only its own count and starch', () => {
+  for (const [before,after,id,note] of [
+    ['Veggie soup','Hot and sour','soup:3','面'],['Pork lo mein','House lo mein','lm:3','']
+  ]) {
+    const {q}=reviewSession({'two chicken noodles':[id,2,-1]});
+    q.text(before+'。two chicken noodles。'+after,false);
+    const row=q.state().actions.find(x=>x.id===id);
+    assert.ok(row,id);
+    assert.deepEqual([row.qty,row.opt,row.zh,row.inferred,row.phrase],[2,-1,note,true,undefined]);
+  }
+  for (const [text,id] of [['Hunan','beef:7'],['chicken rice','fr:3'],['chicken noodles','lm:3'],
+    ['pink','drink:7'],['steamed shrimp','app:14'],['fried 饺子','app:21'],['Broccoli','veg:0']]) {
+    const {q}=reviewSession({[text]:[id,1,0]});
+    q.text(text,false);
+    assert.equal(q.state().actions.length,0,text);
+  }
+});
+
+test('a short answer resolves an open choice exactly once in the same recording or the next one', () => {
+  for (const [name,answer,id,qty,opt] of [
+    ['两份水矫','十个装的','app:20',2,0],['Steamed shrimp','二十一只','app:19',1,0],
+    ['Fried dumplings','eight pieces','app:18',1,0],['来两杯 lemonade','蓝色的','drink:8',2,0],
+    ['Fried rice','虾仁的','fr:5',1,-1],['两份炒饭','牛肉','fr:4',2,-1],['Lo mein','chicken','lm:3',1,-1],
+    ['Broccoli','牛肉的','beef:0',1,-1],['Hunan','虾','sea:7',1,-1],
+    ['Shrimp noodles','汤的','soup:4',1,-1],['Chicken wings','拼盘','platter:0',1,-1],
+    ['Rib tips','拼盘','platter:4',1,-1]
+  ]) for (const split of [true,false]) {
+    const {q,requests}=reviewSession({});
+    if (split) {
+      q.text(name,false);
+      const s=q.state();
+      assert.equal(s.unknown.length,1,name);
+      q.adopt(s.actions,s.focusKey,s.unknown,s.repeats,s.blocked);
+      q.text(answer,false);
+    } else q.text(name+'。'+answer,false);
+    const s = q.state();
+    assert.equal(requests.length,split?2:1,name);
+    assert.equal(s.unknown.length+s.errors.length,0,name);
+    assert.deepEqual(s.actions.map(x=>[x.id,x.qty,x.opt]),[[id,qty,opt]],name);
+    assert.ok(!s.actions[0].remember);
+  }
+});
+
+test('a question, wrong pack, new serving, or conflicting category cannot complete an ambiguous request', () => {
+  for (const [name,answer] of [['两份水矫','十份'],['Hunan','虾吗？'],['fried rice','不要鸡肉'],
+    ['蒸虾','十个装'],['两杯 lemonade','不要蓝色的'],['Lo mein','chicken or shrimp']]) {
+    const {q}=reviewSession({});
+    q.text(name,false);
+    q.text(answer,false);
+    assert.equal(q.state().actions.length,0,name);
+    assert.ok(q.state().unknown.length,name);
+  }
+  const {q}=reviewSession({'两份鸡老面':['lm:3',2,-1]});
+  q.text('两份鸡老面。套餐',false);
+  assert.ok(!q.state().actions.some(a=>a.id==='combo:9' && a.opt===0));
+  assert.deepEqual(book.list(),[]);
+});
+
+test('a literal name stays separate from a guess, with complete packaging and portion evidence', () => {
+  for(const [text,id,qty,opt] of [['鱼香 shrimp 套餐','combo:15',1,0],['鸡翅拼盘儿','platter:0',1,-1],
+    ['我要那个八个装的 fried 饺子','app:18',1,0],['两份排骨伟拼盘','platter:4',2,-1]]) {
+    const s=reviewed(text).state();
+    assert.deepEqual(s.actions.map(a=>[a.id,a.qty,a.opt]),[[id,qty,opt]],text);
+  }
+  assert.deepEqual(names.matcher.hints('Plain rice'),['side:0']);
+  const {q}=reviewSession({'Plain rice':['fr:0',1,-1]});
+  q.text('Plain rice',false);
+  assert.deepEqual(q.state().actions.map(a=>a.id),['side:0']);
 });

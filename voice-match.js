@@ -7,6 +7,7 @@
   var English = common ? require('./fuzzy-en.js') : window.WcwFuzzyEn;
   var Chinese = common ? require('./fuzzy-zh.js') : window.WcwFuzzyZh;
   var Mixed = common ? require('./fuzzy-mixed.js') : window.WcwFuzzyMixed;
+  var Context = common ? require('./voice-context.js') : window.WcwContext;
   var unsafe = /[@:?？!！,，、；;。\r\n/<>]|[不没換换删撤退取消别免少忌]|(?:无|無)(?!骨)|过敏|另外|分开|不要|不要了|刚才|那个|改成?|再说|刚刚|号码|地址|电话|手机|订单号|顾客|先生|小姐|女士|密码|应该|上一个|[多另]放|一半|[半各]份|零糖|去冰|加冰|少冰|(?:胡椒|番茄|茄汁|调料|酱油|卡真|盐|加辣)|\b(?:zero|half|no|don't|not|none|without|never|except|instead|cancel|wrong|remove|erase|change|replace|hold|reduce|less|extra|diet|sugar[ -]?free|allerg\w*|salt|pepper(?! steak)|ketchup|cajun|the other|last|address|delivery|phone|customer|call|number|password|order id|same|modify|anything|hello|thanks|sorry|ignore|forget)\b/i;
   var standalone = /^(?:鸡|牛|虾|芝士|cheese|ice|four|soda|汽水|fried|small|large|side|sauce|garlic|hot|spicy|plain|with|cola|大份?|小份?|套餐|午餐|餐盒|拼盘|调料|加料|加|少|好的|谢谢|那个|嗯)$/i;
   function create(menu,book) {
@@ -24,10 +25,15 @@
     }
     function term(input) {
       if (!input || input.length > 86) return;
+      // Keep explicit pack counts separate from the quantity of orders.
+      // The catalog validates the count against the actual printed package.
+      input = input.trim().replace(/^(?:麻烦(?:你)?|劳驾)\s*/, '').replace(/^我想要\s*/, '我要')
+        .replace(/^来个\s*/, '来一个')
+        .replace(/^(?:我要|来|给我)?(?:那个)?(八|十|二十一|二十三|8|10|21|23)\s*([个只颗])装的?\s*(.+)$/,'$3 $1$2装');
       var side, split = /^(.+?(?:拼盘|platt?er|儿童餐|kids?\b).*?)(?:\s*配\s*|\s+with\s+)(.+)$/i.exec(input);
       if (split && (side = sideName(split[2]))) input = split[1].trim();
       input = input.replace(/((?:白|鸡|虾|牛|猪肉)饭)配[支之芝治紙纸知]$/,'$1配汁')
-        .replace(/(?:午参|午惨)$/,'午餐')
+        .replace(/(?:午参|午惨)$/,'午餐').replace(/芙容蛋/g,'芙蓉蛋')
         .replace(/^([^一二两三四五六七八九十\d]+(?:特惠餐盒|餐盒|套餐|午餐|拼盘|meal box|combo|lunch|platter))\s*([一二两三四五六七八九十]{1,2}|[1-9]\d?)份$/i,'$2份$1')
         .replace(/\b(pepper sta(?:k|ke)|pepper steak)\s*加洋葱/i,'pepper steak with onion')
         .replace(/^((?:来|我要|给我)?\s*(?:[一二两三四五六七八九十]{1,2}|[1-9]\d?))串\s*(?=teri\s*yaki|照烧|[大小]虾串)/i,'$1份')
@@ -36,6 +42,7 @@
       if (unsafe.test(input) || /去掉|名字|客人叫|手机号|蕃茄|酱汁另放|[吗嗎]|[百千半]|单独放|过敏|健怡|谢谢|\b(?:name|ask for|skip|delete|take off|scratch|never mind|price|how much|how many|i said|what|free|cannot|changed|hundred|thousand|catsup|catch up|ketch up|dip|on side|chili oil|soy sauce)\b/i.test(input) ||
           /^(?:[-+.]|0|\d{3}|\d+\.\d|[零负半])|\d{3}|[加配](?!(?:拿|坡|汁))|\b(?:plus|also|or|on the side)\b/i.test(input)) return;
       var text = input.trim().replace(/儿$/,'').replace(/(?:套参|套惨)$/,'套餐').replace(/(?:餐和|餐核|饭盒|盒饭)$/,'餐盒')
+        .replace(/排骨伟(?=拼盘$)/,'排骨尾').replace(/蒜蓉鸡赤$/,'蒜蓉鸡翅').replace(/无骨排谷$/,'无骨排骨')
         .replace(/\bplat[ae]r$/i,'platter')
         .replace(/^(单只|散点)\s*(?:积翅|鸡赤|chicken wings?)$/i,'单只鸡翅');
       var p = index.readPart(text);
@@ -133,22 +140,160 @@
       return extras[id] && !/配|卷|条|带|长|肉|\b(?:roll|fries|hoagie|long|pork|chicken|shrimp|beef|with)\b/i.test(raw) &&
         ids.every(function (other) {return other === id || extras[id].indexOf(other) !== -1;});
     }
+    // Treat options for the same named entree as alternatives on one card.
+    // Resolve the lunch/combo rows whose protein changes with the option
+    // through the catalog's explicit name lookup, never by substring.
+    function variants(id) {
+      var main = book.item(id), list = [];
+      if (!main || main.o.length !== 2 || !/^小/.test(main.o[0].l) || !/^大/.test(main.o[1].l)) return list;
+      ['小','大'].forEach(function (label,i) {list.push({id:id,opt:i,label:label});});
+      ['套餐','午餐','餐盒'].forEach(function (label) {
+        var hit = index.lookup(main.zh + label,true);
+        if (!hit || !hit.exact || hit.choices.ids.length !== 1) return;
+        var other = hit.choices.ids[0], a = hit.choices.actions[other];
+        if (a && a.opt >= 0 && !a.zh && !a.en && /^(?:combo|meal):/.test(other)) {
+          list.push({id:other,opt:a.opt,label:label});
+        }
+      });
+      return list.length > 2 ? list : [];
+    }
+    function sameDish(a,b) {
+      var x = book.item(a), y = book.item(b);
+      return x && y && x.zh === y.zh && x.en === y.en && x.hot === y.hot && JSON.stringify(x.o) === JSON.stringify(y.o);
+    }
     function inferred(text,a) {
       var choice = Object.assign({},a,{inferred:true,remember:false});
       return {text:text,actions:[choice],unmatched:[],nameMatch:true};
     }
+    function category(input) {
+      var m = /^(?:(?:那个|那份)?(?:改成?|换成?|我要|要|做成?|算成?)?\s*|(?:make (?:it|that) (?:a )?)?)(套餐|午餐|单点|特惠餐盒|餐盒|拼盘|combo|lunch|meal box|platter)的?$/i.exec(input);
+      return m && (/^(套餐|combo)$/i.test(m[1]) ? '套餐' : /^(午餐|lunch)$/i.test(m[1]) ? '午餐' :
+        /餐盒|meal box/i.test(m[1]) ? '餐盒' : /拼盘|platter/i.test(m[1]) ? '拼盘' : '单点');
+    }
+    function packSuffix(text) {
+      return /^(?:(?:每份|要|改成)?(?:八|十|二十一|二十三|8|10|21|23)\s*[个颗只]装?(?:的)?|(?:eight|ten|twenty[ -](?:one|three)|8|10|21|23)\s*pieces?)$/i.test(text) ?
+        text.replace(/^(?:每份|要|改成)|的$/g,'') : '';
+    }
+    function lemonade(previous,text) {
+      if (!previous || !previous.lemonades) return;
+      var color = /^(?:(?:要|换成|改成)?(粉|蓝|黄)色?的?|(pink|blue|yellow)(?: one)?)$/i.exec(text);
+      if (!color) return;
+      var phrase = previous.qty + '杯' + (color[1] || {pink:'粉',blue:'蓝',yellow:'黄'}[color[2].toLowerCase()]) + '色柠檬水';
+      var hit = index.lookup(phrase,true);
+      if (!hit || hit.choices.ids.length !== 1 || previous.lemonades.indexOf(hit.choices.ids[0]) < 0) return;
+      var a = hit.choices.actions[hit.choices.ids[0]];
+      if (a.qty !== previous.qty) return;
+      var result = inferred(phrase,a);
+      result.joinedKey = previous.key;
+      return result;
+    }
+    // A short direct answer to an open menu choice ("fried rice" / "shrimp")
+    // can narrow that choice, never supply another count or change categories.
+    function detail(previous,text) {
+      if (!previous || !previous.kinds || previous.inferred) return;
+      var p = term(previous.text);
+      if (!p || p.group || p.pack || p.side || p.qty !== previous.qty) return;
+      var answer = text.toLowerCase().trim().replace(/^(?:我要|要|是|做成|换成)\s*/,'').replace(/的$/,'').trim();
+      var protein = {'鸡':'鸡','鸡肉':'鸡',chicken:'鸡','牛':'牛','牛肉':'牛',beef:'牛','虾':'虾','虾仁':'虾',shrimp:'虾',
+        '叉烧':'叉烧',pork:'叉烧','roast pork':'叉烧','杂菜':'杂菜',vegetable:'杂菜','净':'净','原味':'净',plain:'净','本楼':'本楼',house:'本楼'};
+      var meat = Object.prototype.hasOwnProperty.call(protein,answer) && protein[answer];
+      var name = '', raw = p.term, qty = p.qty + '份', size = p.size ? p.size + '份' : '';
+      if (meat && /^(?:炒饭|捞面|fried rice|lo mein)$/.test(raw)) {
+        name = meat + (/炒饭|rice/.test(raw) ? '炒饭' : '捞面');
+      } else if (meat && /^(?:四川|湖南|szechuan|hunan|芥兰|broccoli)$/.test(raw)) {
+        name = (/四川|szechuan/.test(raw) ? '四川' : /湖南|hunan/.test(raw) ? '湖南' : '芥兰') + meat;
+        if (name === '芥兰净') name = '净芥兰';
+      } else if (/^(?:chicken|shrimp) noodle$/.test(raw) && /^(?:汤|面汤|汤面|捞面|soup|lo mein)$/.test(answer)) {
+        name = (/shrimp/.test(raw) ? '虾' : '鸡') + (/捞面|lo mein/.test(answer) ? '捞面' : '面汤');
+      }
+      var options, phrase;
+      if (name) {
+        phrase = qty + size + name;
+        var hit = index.lookup(phrase,true);
+        if (!hit || !hit.exact) return;
+        options = hit.choices;
+      } else if (/^(?:鸡翅|chicken wing|rib tip|排骨尾)$/.test(raw) && !p.size &&
+          (/^(?:配|with )/.test(answer) && sideName(answer.replace(/^(?:配|with )/,'').trim()) || category(text))) {
+        var suffix = category(text) || '拼盘配' + answer.replace(/^(?:配|with )/,'').trim();
+        phrase = previous.text + ' ' + suffix;
+        options = suggest(phrase);
+      }
+      if (!options) return;
+      var ids = options.ids.filter(function (id) {
+        return previous.kinds.indexOf(id) >= 0 && options.actions[id].qty === previous.qty &&
+          !(name && /^(?:combo|meal):/.test(id));
+      });
+      if (ids.length !== 1) return;
+      var result = inferred(phrase,options.actions[ids[0]]);
+      if (name && result.actions[0].opt < 0) {
+        var alternatives = variants(ids[0]);
+        if (alternatives.length) result.actions[0].variants = alternatives;
+      }
+      result.joinedKey = previous.key;
+      return result;
+    }
     // A new recording can supply the missing qualifier. Only a short
     // immediately preceding menu candidate may cross the turn boundary.
     function continuation(previous,text) {
-      if (!previous || !previous.unsized || !previous.text || previous.text.length > 56 ||
+      if (!previous || !(previous.unsized || previous.packs || previous.lemonades || previous.kinds) || !previous.text || previous.text.length > 56 ||
           !text || previous.multi || previous.role === 'staff' || !term(previous.text)) return;
-      var m = /^(?:(?:那个|那份)?(?:改成?|换成?|要)?\s*([大小])(?:份|号|碗)?的?|(?:make (?:it|that) )?(small|large)(?: size)?|(?:改成?|换成?|要)?(套餐|午餐|单点|特惠餐盒|餐盒|拼盘|combo|lunch|meal box|platter))$/i.exec(text);
+      var complete = detail(previous,text);
+      if (complete) return complete.text;
+      if (previous.lemonades) {
+        var drink = lemonade(previous,text);
+        return drink && drink.text;
+      }
+      if (previous.packs) {
+        var suffix = packSuffix(text);
+        if (!suffix) return;
+        var full = previous.text + ' ' + suffix, options = suggest(full);
+        if (options && options.ids.length === 1 && previous.packs.indexOf(options.ids[0]) !== -1 &&
+            options.actions[options.ids[0]].qty === previous.qty) return full;
+        return;
+      }
+      if (previous.inferred) {
+        var group = category(text);
+        if (group && variants(previous.id).some(function (v) {return v.label === group;})) return previous.text + ' ' + group;
+        return;
+      }
+      if (!previous.unsized) return;
+      var m = /^(?:(?:那个|那份)?(?:改成?|换成?|要)?\s*([大小])(?:份|号|碗)?的?|(?:make (?:it|that) )?(small|large)(?: size)?)$/i.exec(text);
+      if (!m && category(text)) m = [text,'','',category(text)];
       if (!m) return;
       var joined = previous.text + ' ' + (m[1] ? m[1] + '份' : m[2] || m[3]);
       var c = suggest(joined);
       if (!c || c.ids.length !== 1 || c.actions[c.ids[0]].qty !== previous.qty) return;
       if (!m[3] && previous.unsized.indexOf(c.ids[0]) < 0) return;
       return joined;
+    }
+    // Recover a complete, literal menu name after normalizing a classifier,
+    // a bilingual phrase or a printed pack count. An AI suggestion alone
+    // cannot add anything, nor can this bypass a conflicting model reading.
+    function literal(text,cloud,prior,part) {
+      if (!part || part.stale || part.uncertain || part.role === 'staff' || part.role === 'background' ||
+          cloud.recognized || cloud.actions.length || cloud.ideas.length > 1 ||
+          cloud.unmatched.length !== 1 || cloud.unmatched[0] !== text || prior && prior.separate) return;
+      var p = term(text);
+      if (!p || p.side || !(p.group || p.pack || /^(?:蒜蓉鸡翅|无骨排骨)$/.test(p.raw))) return;
+      var direct = index.lookup(p.lookup,true), matched = [];
+      if (direct && direct.exact) matched.push(direct);
+      var label = {combo:'套餐',lunch:'午餐',meal:'餐盒',platter:'拼盘'}[p.group];
+      if (label || p.pack) Mixed.variants(p.raw).forEach(function (s) {
+        var whole = p.lookup.replace(p.raw,s);
+        var hit = index.lookup(whole,true);
+        if (hit && hit.exact) matched.push(hit);
+      });
+      var proof = Object.create(null), c = suggest(text,[],proof);
+      if (!c || c.ids.length !== 1 || !matched.length) return;
+      var id = c.ids[0], a = c.actions[id];
+      if (!a || !proof[id] || a.zh || a.en || (prior && prior.ids.indexOf(id) < 0) ||
+          (cloud.ideas.length && cloud.ideas[0] !== id) || !matched.every(function (hit) {
+            var b = hit.choices.actions[id];
+            return hit.choices.ids.length === 1 && b && !b.zh && !b.en && b.qty === a.qty && b.opt === a.opt;
+          })) return;
+      var result = inferred(text,a);
+      if (!cloud.ideas.length) delete result.actions[0].inferred;
+      return result;
     }
     // Require two independent readings: the model saw the entire turn and
     // the menu lookup below sees only the original words (no model ids).
@@ -162,9 +307,11 @@
       if (actual && (actual.op !== 'add' || actual.id !== id || actual.zh || actual.en ||
           actual.qty !== model.qty || cloud.unmatched.length)) return;
       if (!actual && (cloud.unmatched.length !== 1 || cloud.unmatched[0] !== text)) return;
-      var raw = p.raw.trim();
+      var raw = p.raw.trim(), section = id.split(':')[0];
+      var series = cloud.series && cloud.series === section && !p.group && !p.side;
       if (/^(?:鸡饭|鸡米|牛肉|鸡肉|龙湖|龙糊|披萨|虾串|小虾|大虾|鸡串|柠檬水|鱼香|黑色|咖喱|芥兰|湖南|四川|左宗|蓝色|粉色|黄色|鸡翅|fish|chicken|wings?|chicken wings?|beef|pork|shrimp|rice|orange|black|red|pink|blue|yellow|punch|teriyaki|tayaki|baby|jumbo|jumbo shrimps?|hunan|szechuan|lo mein|chow mein|fried rice|pizza|broccoli|lemonade|chicken rice|beef rice|garlic sauce|chicken broth)$/i.test(raw) &&
-          !(p.group && /^(?:鸡翅|鸡串|chicken wings?)$/i.test(raw))) return;
+          !series && !(p.group && /^(?:鸡翅|鸡串|chicken wings?)$/i.test(raw)) &&
+          !(p.group === 'kids' && /^wings?$/i.test(raw))) return;
       if (/diet|sugar.free|zero|without|pepsi max|无糖|零度|去冰|少冰|无冰|或|还是|分别|其中|换|改/i.test(text)) return;
       var proof = Object.create(null), c = suggest(text,[],proof);
       if (!c || !proof[id] || c.ids.indexOf(id) < 0) return;
@@ -174,9 +321,47 @@
       if (!a || a.qty !== model.qty || a.zh || a.en ||
           (a.opt >= 0 && actual && actual.opt >= 0 && actual.opt !== a.opt && (p.size || p.side))) return;
       if (/^(combo|meal|kids):/.test(id) && !p.group) return;
-      if (prior && (prior.separate || prior.ids.indexOf(id) < 0 ||
-          prior.ids.length > 1 && !plain(id,prior.ids,raw))) return;
-      if (c.ids.length > 1 && !plain(id,c.ids,raw)) {
+      if (prior && (prior.separate || prior.ids.indexOf(id) < 0)) return;
+      var ids = c.ids.slice();
+      if (prior) prior.ids.forEach(function (v) { if (ids.indexOf(v) < 0) ids.push(v); });
+      // Parallel phrases are useful for filling an omitted word, never for
+      // borrowing a quantity or a size. A second item in that section vetoes it.
+      if (series && ids.filter(function (v) {return v.split(':')[0] === section;}).length === 1) {
+        if (/^soup:[34]$/.test(id)) {
+          var indexed = index.lookup(text,true);
+          var soup = indexed && indexed.choices.actions[id];
+          if (!soup || soup.qty !== a.qty || soup.opt !== a.opt ||
+              !((soup.zh === '面' && soup.en === 'Noodle') || (soup.zh === '米饭' && soup.en === 'Rice'))) return;
+          a = soup;
+        }
+        var result = inferred(text,a);
+        result.contextual = true;
+        return result;
+      }
+      if (/^(?:seafood|海鲜|sweet (?:and |& )?sour|甜酸|general tso(?:'s)?|(?:鸡|牛|虾)饭|(?:chicken|shrimp|beef) (?:rice|noodles?))$/i.test(raw)) return;
+      // Same name, sizes and prices in two categories are one sellable dish.
+      if (ids.length > 1 && ids.every(function (other) {return sameDish(id,other);})) {
+        var mainId = ids.filter(function (v) {return !/^chef:/.test(v);})[0];
+        return inferred(text,Object.assign({},a,{id:mainId || id}));
+      }
+      if (ids.length > 1 && !plain(id,ids,raw)) {
+        // An AI name AND a validated addition can preselect the entree.
+        // Nothing is priced until the clerk picks a real size or category.
+        if (actual && actual.opt === -1 && a.opt === -1 && !p.size && !p.group && !p.side &&
+            /^(ck|beef|sea|lm|efy|chef)$/.test(section)) {
+          var options = variants(id);
+          var precise = index.lookup(text,true);
+          var rivals = precise && precise.exact && precise.choices.ids.indexOf(id) >= 0 ?
+            precise.choices.ids.concat(prior ? prior.ids : []) : ids;
+          if (options.length && rivals.every(function (v) {
+            return sameDish(id,v) || options.some(function (o) {return o.id === v;});
+          })) {
+            var main = inferred(text,a);
+            main.actions[0].variants = options;
+            main.reviewName = true;
+            return main;
+          }
+        }
         // A subsequent size can eliminate all other categories. Don't
         // assume it now or act until that same speaker actually says it.
         if (!prior && !p.size && a.opt === -1) {
@@ -190,7 +375,26 @@
     // A pause can leave a size after a phonetic candidate ("鸡老面。小的").
     // Narrow that question, never apply the size to a different ticket line.
     function qualify(input,previous) {
-      if (!previous || !previous.unsized) return;
+      if (!previous || previous.role === 'staff' || previous.role === 'background') return;
+      var complete = detail(previous,input);
+      if (complete) return complete;
+      if (previous.lemonades) return lemonade(previous,input);
+      if (previous.packs) {
+        var full = continuation(previous,input), options = full && suggest(full);
+        if (!options) return;
+        var pack = inferred(full,options.actions[options.ids[0]]);
+        pack.joinedKey = previous.key;
+        return pack;
+      }
+      if (previous.inferred) {
+        var label = category(input);
+        if (!label || !(previous.target >= 0)) return;
+        var v = variants(previous.id).filter(function (o) {return o.label === label;});
+        if (v.length !== 1) return question(input);
+        return {text:input,actions:[{op:'update',target:previous.target,id:v[0].id,qty:0,opt:v[0].opt,
+          zh:'',en:'',inferred:true,remember:false}],unmatched:[],nameMatch:true};
+      }
+      if (!previous.unsized) return;
       var m = /^(?:(?:那个|那份)?(?:改成?|换成?|要)?\s*([大小])(?:份|号|碗)?的?|(?:make (?:it|that) )?(small|large)(?: size)?)$/i.exec(input);
       if (!m) return;
       var p = term(previous.text);
@@ -240,7 +444,8 @@
               ai[0].id !== known.actions[0].id && !unsafe.test(text)) {
             var literal = index.lookup(text,true);
             if (literal && literal.strong && literal.choices.ids[0] === known.actions[0].id &&
-                book.item(known.actions[0].id).zh === literal.part.raw) return known;
+                (book.item(known.actions[0].id).zh === literal.part.raw ||
+                 literal.part.term === 'plain rice' && book.item(known.actions[0].id).en === 'White Rice')) return known;
             var conflict = suggest(text,[known.actions[0].id,ai[0].id]);
             if (conflict) return question(text,conflict);
           }
@@ -271,7 +476,7 @@
       return cloud;
     }
     return {suggest:suggest,hints:hints,ranked:ranked,resolve:resolve,question:question,heardFries:heardFries,
-      qualify:qualify,decide:decide,continuation:continuation};
+      qualify:qualify,decide:decide,literal:literal,continuation:continuation,groups:Context && Context.groups};
   }
   var api = {create:create};
   if (common) module.exports = api;

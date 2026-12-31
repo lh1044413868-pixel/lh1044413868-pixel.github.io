@@ -35,6 +35,34 @@
       view = copy(seed);
       jobs.forEach(function (j) { delete j.record.data; delete j.record.deferred; });
     }
+    // A proposed dish can change category only while the exact unedited
+    // addition is still in focus. A key by itself survives a manual edit.
+    function sameInference(prev, actions, focus) {
+      var a = actions[prev.index];
+      return a && a.key === prev.key && focus === prev.key && a.id === prev.id &&
+        a.op === 'add' && a.target === -1 && a.inferred && a.opt === -1 && a.qty === prev.qty &&
+        !a.optionChosen && !a.corrected && !a.remember && !a.zh && !a.en;
+    }
+    // "Two orders of dumplings" can be completed by "ten pieces each".
+    // Every candidate must be the same product in a distinct pack size.
+    function packChoices(c) {
+      if (c.size || c.separate || !c.actions || c.ids.length < 2 ||
+          typeof c.qty !== 'number' || c.qty < 1 || c.qty > 99 || c.qty % 1 !== 0) return;
+      var group, sizes = [];
+      for (var i = 0; i < c.ids.length; i++) {
+        var id = c.ids[i], a = c.actions[id], pair = id.split(':');
+        if (!a || a.id !== id || a.op !== 'add' || a.opt !== 0 || a.qty !== c.qty || a.zh || a.en) return;
+        var cat = menu.filter(function (category) { return category.id === pair[0]; })[0];
+        var dish = cat && cat.items[+pair[1]];
+        var pack = dish && dish.o.length === 1 && /^(.+) \(([1-9]\d?)\)$/.exec(dish.en);
+        if (!pack || sizes.indexOf(pack[2]) >= 0) return;
+        var name = pair[0] + ':' + pack[1];
+        if (group && group !== name) return;
+        group = name;
+        sizes.push(pack[2]);
+      }
+      return c.ids.slice();
+    }
     function context(job) {
       var ctx = plan.context(menu, original, view.actions, view.focusKey);
       if (view.sodas.length) {
@@ -42,14 +70,19 @@
         ctx.sodaFocus = view.sodaFocus;
       }
       if (view.blocked) { ctx.blocked = true; ctx.focus = -1; }
-      // Only the immediately preceding unresolved name can be continued.
+      // Only the immediately preceding question or inference can continue.
       // Carry it through a checkpoint, but never across a different speaker,
       // a manual tap, or a gap in the recordings.
       var prev = view.nameStart;
       if (prev && !job.manual && !job.part.uncertain && !job.part.newDish &&
-          ((!job.part.multi && !prev.multi) || (prev.number === job.number && prev.turn === job.part.turn)) &&
+          (prev.number === job.number ? prev.turn === job.part.turn : !job.part.multi && !prev.multi) &&
           prev.role === (job.part.role || '') && omitted[prev.key] !== prev.text) {
-        ctx.nameStart = prev;
+        if (!prev.inferred) ctx.nameStart = prev;
+        else if (!view.sodas.length && sameInference(prev,view.actions,view.focusKey) &&
+                 ctx.focus >= 0 && ctx.lines[ctx.focus].pending) {
+          ctx.nameStart = copy(prev);
+          ctx.nameStart.target = ctx.focus;
+        }
       }
       return ctx;
     }
@@ -168,6 +201,14 @@
       } else if (!view.sodaFocus && (applied.length || last)) {
         view.blocked = !view.focusKey && applied.some(function (a) { return a.op === 'remove'; });
       }
+      if (result.reviewName === true && result.actions.length === 1 && applied.length === 1 &&
+          !view.blocked && !view.sodas.length && !job.manual && !job.part.stale && !job.part.uncertain &&
+          role !== 'staff' && role !== 'background' && applied[0].op === 'add') {
+        var start = {key:view.focusKey, index:next.actions.length - 1, text:job.text, name:'',
+          inferred:true, id:applied[0].id, unsized:[applied[0].id], qty:applied[0].qty, size:'',
+          role:role || '', number:job.number, turn:job.part.turn, multi:job.part.multi};
+        if (sameInference(start,next.actions,view.focusKey)) view.nameStart = start;
+      }
       unknown.forEach(function (phrase, i) {
         var u = {key:'unknown-' + job.id + '-' + i, text:phrase, role:role,
           single:!job.part.multi && !job.part.uncertain && !result.actions.length && unknown.length === 1 ? job.text : ''};
@@ -182,14 +223,23 @@
           u.choices = result.nameChoices;
           u.single = '';
           var c = u.choices;
-          var unsized = c.fuzzy && !c.size && c.actions && c.ids.filter(function (id) {
+          var packs = packChoices(c);
+          var lemonades = !c.separate && !c.size && c.ids.length === 3 &&
+            c.ids.every(function (id) {return /^drink:[789]$/.test(id);}) &&
+            /(?:柠檬水|lemonades?)$/i.test(phrase) && !/[?？不免少去无]|\b(?:no|without|less|diet|zero)\b/i.test(phrase);
+          var kinds = !c.separate && c.ids.length > 1 && c.qty > 0 &&
+            /(?:炒饭|捞面|四川|湖南|芥兰|芥蓝|西兰花|fried rice|lo mein|hunan|szechuan|broccoli|noodles?|鸡翅|排骨尾|rib tips|chicken wings?)$/i.test(phrase);
+          var unsized = !c.separate && !c.size && c.actions && c.ids.filter(function (id) {
             var a = c.actions[id];
             return a && a.opt === -1 && a.qty === c.qty && !a.zh && !a.en;
           });
-          if ((c.name || unsized && unsized.length) && !job.part.uncertain) {
+          if ((c.name || packs || lemonades || kinds || unsized && unsized.length) && !job.part.uncertain) {
             view.nameStart = {key:u.key, text:phrase, name:u.choices.name, qty:u.choices.qty, size:u.choices.size,
               role:role || '', number:job.number, turn:job.part.turn, multi:job.part.multi};
             if (unsized && unsized.length) view.nameStart.unsized = unsized;
+            if (packs) view.nameStart.packs = packs;
+            if (lemonades) view.nameStart.lemonades = c.ids.slice();
+            if (kinds) view.nameStart.kinds = c.ids.slice();
             if (c.recognized) view.nameStart.recognized = c.recognized;
           }
         }
@@ -203,7 +253,7 @@
       var data = job.result;
       // "Baby shrimp" can inherit a count from an earlier "two teriyaki"
       // when that recording succeeds on retry. Re-evaluate it locally.
-      if (data && data.nameMatch) return false;
+      if (data && (data.nameMatch || data.reviewName)) return false;
       // A previous failed clip might contain a quantity and ice instructions
       // for what first appeared to be a stand-alone brand.
       if (options.soda && !job.manual && data && (data.soda || data.actions.some(function (a) {
@@ -246,7 +296,7 @@
         }
         pump();
       }
-      try { options.review(parts,ctx,received); }
+      try { options.review(parts,ctx,received,steps.map(function (step) { return step.part.turn; })); }
       catch (err) { if (settled) throw err; received('ai_invalid'); }
     }
     function requestParse(job, ctx, signature) {
@@ -292,7 +342,11 @@
       busy = true;
       while (!parsing && index < jobs.length) {
         var job = jobs[index];
-        if (job.error || job.record.ai === 'failed') { index++; continue; }
+        if (job.error || job.record.ai === 'failed') {
+          view.nameStart = null;
+          index++;
+          continue;
+        }
         if (job.record.excluded) {
           // The clerk verified this clip. Don't attach a later ambiguous
           // "that one" to an earlier dish across an unheard gap.
@@ -427,8 +481,11 @@
       // for the next round. Earlier recordings are never replayed or rebilled.
       adopt:function (actions, focus, unknown, repeats, blocked) {
         if (closed || state().busy) return false;
+        var prev = view.nameStart, keep = prev && (prev.inferred ?
+          !blocked && sameInference(prev,actions,focus) :
+          !focus && unknown.some(function (u) { return u.key === prev.key && u.text === prev.text; }));
         seed = copy({actions:actions, focusKey:focus, unknown:unknown, repeats:repeats || view.repeats,
-          nameStart:!focus && view.nameStart && unknown.some(function (u) { return u.key === view.nameStart.key; }) ? view.nameStart : null,
+          nameStart:keep ? prev : null,
           sodas:view.sodas, sodaFocus:focus ? null : view.sodaFocus,
           recent:view.recent, blocked:typeof blocked === 'boolean' ? blocked : view.blocked});
         jobs = [];
