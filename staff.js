@@ -452,11 +452,14 @@
     var ref = window.WcwFocus.parse(till.menu, ctx.lines, ctx.focus, clean, ctx.blocked);
     var platter = !ref && window.WcwPlatter && window.WcwPlatter.parse(till.menu, ctx, clean);
     var learned = !ref && book.resolve(clean, ctx.lines);
-    function useDecision(choices) {
+    function useDecision(choices, exact) {
       if (!ai || !matcher || ref || learned) return false;
       var result = matcher.decide(input,ai,choices,part) ||
         matcher.literal && matcher.literal(input,ai,choices,part);
       if (!result) return false;
+      if (exact && (!result.reviewName || result.actions.length !== 1 ||
+          result.actions[0].id !== exact.id || result.actions[0].qty !== exact.qty ||
+          result.actions[0].opt !== exact.opt)) return false;
       // One manually corrected, isolated name remains learnable. A model
       // inference alone, even when confirmed, cannot teach a pronunciation.
       if (result.actions.length && !part.multi && !result.contextual) {
@@ -488,6 +491,10 @@
     }
     var local = ref || learned || window.WcwLocal.parse(till.menu, ctx.lines, clean);
     var first = local.actions[0];
+    // An exact name can still be sold as a lunch, combo or box. Keep that
+    // choice open for a follow-up only on agreement about the entire row.
+    if (first && first.op === 'add' && first.opt === -1 && !first.zh && !first.en &&
+        local.actions.length === 1 && !local.unmatched.length && useDecision(null,first)) return;
     var duplicate = first && first.op === 'add' && !first.zh && !first.en && names && names.duplicates[first.id];
     if (names && !ref && !learned && (local.unmatched.length || local.actions.length > 1 || duplicate)) {
       var match = names.parse(clean, ctx.nameStart);

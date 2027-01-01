@@ -7,7 +7,7 @@
   var local = common ? require('./local-order.js') : window.WcwLocal;
   var focus = common ? require('./voice-focus.js') : window.WcwFocus;
   var spoken = common ? require('./spoken.js') : window.WcwSpoken;
-  var chatter = /^(?:你好|喂|好的?|好嘞|可以了|对的?|对吧|没错|谢谢你?|就这些|稍等一下|hello|hi|ok(?:ay)?|thanks?|thank you|that['’]?s (?:it|all)|yes|correct|right)[！!。,.，\s?？]*$/i;
+  var chatter = /^(?:你好|喂|好的?|好嘞|可以了|对的?|对吧|没错|谢谢你?|就这些|稍等一下|hello|hi|ok(?:ay)?|please|thanks?|thank you|that['’]?s (?:it|all)|yes|correct|right)[！!。,.，\s?？]*$/i;
   var correction = /^(?:(?:好[的]?|不对|不是|actually|sorry|okay|ok|no)[,，\s]+)?(?:只要|就要|改为|改成|改到|换成|一共|总共|(?:just|only|make (?:it|that)|change (?:it|that) to)\s+)\s*(.+)$/i;
   var namedTotal = /^([^，,。.?？]+?)(?:改成|改为|改到|只要|就要|一共|总共)\s*([零一二两三四五六七八九十\d]{1,3}\s*[个份瓶杯听罐只碗盒]?)$/;
   var count = /^(?:[一二两三四五六七八九十\d]|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b)/i;
@@ -122,6 +122,45 @@
     else { a.zh = note[0]; a.en = note.slice(1).join(' / '); }
     return {text:input,actions:[a],unmatched:[]};
   }
+  // Strip the framing of explicit orders before punctuation splitting.
+  // The queue retains the original transcript. A bare question or a list
+  // under a negation must not become separate, affirmative menu requests.
+  var request = /^(?:(?:hi|hello|hey|okay|ok)[,，\s]+)?(?:please\s+)?(?:(?:can|could|may) (?:i|we) (?:please )?(?:get|have|do|order|take)|(?:let me|lemme) (?:get|have)|(?:i|we)(?:['’]ll| will) (?:take|have|get|do)|(?:i|we)(?:['’]d| would) like(?: to order)?|give me|i want)\s+/i;
+  var nonOrder = /\b(?:how much|how many|what(?:['’]s| is| are)|do you (?:have|sell|offer)|are you out|is there|are there|does (?:that|it|this)|available|price|cost|allerg\w*|intoleran\w*|(?:can['’]?t|cannot) eat|if|whether|or|instead|correct|right)\b/i;
+  var exclusion = /^(?:(?:i|we)\s+)?(?:don['’]?t|do not|didn['’]?t|never|not|no(?! (?:salt|ice|pepper|onions?|ketchup|sauce|cheese|sugar)\b)|without|hold|cancel|remove|skip)\b/i;
+  var packNumber = '(?:[1-9]\\d?|four|eight|ten|twenty[ -](?:one|three))';
+  var prefixPack = new RegExp('^((?:(?:[1-9]\\d?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve) orders? of )?)(?:the )?(' +
+    packNumber + ')[ -]piece (?:order of )?((?:fried|steamed) (?:jumbo shrimp|shrimp|dumplings?)|crab rangoon)$','i');
+  var suffixPack = new RegExp('\\b((?:fried|steamed) (?:jumbo shrimp|shrimp|dumplings?)|crab rangoon),\\s*(?:the )?(' + packNumber +
+    ')(?:[ -]piece(?:s)?(?: each)?| in each)(?=[,.?!]|$)','gi');
+  function englishOrder(text) {
+    var s = text.trim(), head = request.exec(s);
+    if (!head || nonOrder.test(s) || /[?？].*\S|\b(?:not|don['’]?t|cancel|skip|remove|change|replace)\b/i.test(s)) return s;
+    var body = s.slice(head[0].length).replace(/[?？]$/, '').replace(/[,，\s]+please$/i,'').trim();
+    return body && !exclusion.test(body) ? body : s;
+  }
+  function englishPart(s) {
+    if (!/[a-z]/i.test(s) || /\b(?:diet|zero|sugar|caffeine)\b/i.test(s)) return s;
+    var part = englishOrder(s).replace(/\s+please$/i,'').trim();
+    if (nonOrder.test(part) || /[?？]/.test(part) || exclusion.test(part)) return part;
+    // Quantities and order units stay intact. Only unwrap the articles
+    // and unit words around a named dish, never an omitted size.
+    return part.replace(/^(and )?(?:an?|the) (?=[a-z0-9])/i,'$1')
+      .replace(/^([1-9]\d?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve) (small|large) (orders? of) /i,'$1 $3 $2 ')
+      .replace(/^(small|large) orders? of /i,'$1 ')
+      .replace(/^(pint|quart) of (?!ice cream\b)/i,'$1 ')
+      .replace(/^bottle of /i,'one bottle of ')
+      .replace(/^order of /i,'')
+      .replace(/\b(kids)['’] /i,'$1 ')
+      .replace(/\b(combos|hoagies|platters)$/i,function (word) {return word.slice(0,-1);})
+      .replace(/\bcanada dry ginger ales?$/i,'Canada Dry')
+      .replace(/\bindividual (?:fried )?chicken wings?$/i,'individual wings')
+      .replace(/\bwings by themselves$/i,'wings plain')
+      .replace(/\b(four|4)[ -]piece (?=(?:fried )?chicken wings? platter\b)/i,'$1 pieces ')
+      .replace(/^((?:(?:[1-9]\d?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve) )?(?:lunch special|combo)) with (?=[a-z])/i,'$1 ')
+      .replace(prefixPack,'$1$3 $2 pieces')
+      .replace(/\b(pieces?)\.$/i,'$1');
+  }
   function split(text, turns, menu) {
     var segments = [], multi = turns && turns.length > 1;
     var index = menuIndex(menu);
@@ -134,10 +173,39 @@
         segments.push({text:raw, role:role, uncertain:true});
         return;
       }
+      // Restrict an English question or denial to its own sentence. Keep
+      // abbreviations, decimal amounts, and ordinary interrupted names intact.
+      if (/[a-z]/i.test(raw) && (/[?？]/.test(raw) || nonOrder.test(raw) || exclusion.test(raw) ||
+          /\b(?:don['’]?t|do not|didn['’]?t|never)\b/i.test(raw))) {
+        var start = 0, mark = /[?？!！。;；]|[.](?=\s)/g, stop;
+        while ((stop = mark.exec(raw))) {
+          if (stop[0] === '.' && /\b[a-z]$/i.test(raw.slice(start, stop.index))) continue;
+          sentence(raw.slice(start,mark.lastIndex).trim(),role,turnIndex);
+          start = mark.lastIndex;
+        }
+        raw = raw.slice(start).trim();
+      }
+      sentence(raw,role,turnIndex);
+    });
+    function sentence(raw,role,turnIndex) {
+      if (!raw) return;
       var clean = trimPhrase(raw);
       if (role && /^(?:再[，,。\s]*){2,}$/.test(clean)) {
         segments.push({text:raw, role:'background', uncertain:true});
         return;
+      }
+      // A comma is not a new affirmative sentence after "how much for",
+      // "I'm allergic to", or "I don't want".
+      if (/[a-z]/i.test(raw) && /[,，]/.test(raw) &&
+          (nonOrder.test(raw) || exclusion.test(raw.replace(/^(?:hi|hey|hello|please|okay|ok)[,\s]+/i,'')) ||
+           /\b(?:don['’]?t|do not|didn['’]?t|never)\b/i.test(raw)) &&
+          !/\b(?:right|correct)[?？]$/i.test(raw)) {
+        segments.push({text:raw, role:role, turn:turnIndex, reviewOnly:true, multi:!!multi});
+        return;
+      }
+      if (role !== 'staff') {
+        raw = englishOrder(raw).replace(suffixPack, '$1 $2 pieces');
+        clean = trimPhrase(raw);
       }
       // A long take can include one unclear phrase between complete dishes.
       // Keep the marker with its own clause, never drop the entire recording.
@@ -152,6 +220,12 @@
           segments.push({text:s, role:role, uncertain:true});
           return;
         }
+        if (role !== 'staff') s = englishPart(s);
+        if (/[a-z]/i.test(s) && /[?？]$/.test(s) && !chatter.test(s) &&
+            !/\b(?:right|correct)[?？]$|^(?:can|could|would) you (?:make|change|switch|remove)\b/i.test(s)) {
+          segments.push({text:s, role:role, turn:turnIndex, multi:!!multi, reviewOnly:true});
+          return;
+        }
         var tail = s.replace(/^and\s+/i,'');
         var separate = !!(index && i && tail !== s && (index.lookup(tail,true) ||
           /^(?:baby|jumbo) shrimps?$/i.test(tail)));
@@ -163,7 +237,7 @@
           segments.push(part);
         });
       });
-    });
+    }
     return segments;
   }
 

@@ -143,7 +143,13 @@
         if (zh === '芝士条') add('mo sticks');
         if (group === 'drink') { add(zh+'汽水'); add(en+' soda'); }
         if (group === 'ice' && zh === '冰淇淋') {
-          ['cup of ice cream','ice cream cup','杯装冰激凌','杯装冰淇淋'].forEach(function (n) { register(row,n,0); });
+          row.dish.o.forEach(function (o,k) {
+            var unit = o.l.split(' ').slice(1).join(' ').toLowerCase();
+            if (!/^(cup|half pint|pint|quart)$/.test(unit)) return;
+            register(row,unit + ' of ice cream',k);
+            register(row,'ice cream ' + unit,k);
+            if (unit === 'cup') ['杯装冰激凌','杯装冰淇淋'].forEach(function (n) {register(row,n,k);});
+          });
         }
         if (group === 'soup' && /面汤 \//.test(zh)) {
           var meat = zh.charAt(0), protein = en.split(' ')[0];
@@ -229,7 +235,8 @@
       if (group === 'kids') s = s.replace(/ meal$/,'');
       if (group === 'chef' && /(?:饭|面|芙蓉蛋|米粉|汤)$/.test(s)) { s = '本楼' + s; group = ''; }
       var spec = /^(?:large|small|pint|quart)\s+|^[大小](?:份|碗|号|的)?\s*|\s+(?:large|small|pint|quart)$|[大小](?:份|碗|号|的)$/.exec(s);
-      if (spec && (!/^[大小](?:虾|蝦|吃|\s*shrimp\s*串)|^(?:大|小)$/i.test(s) ||
+      if (spec && !/^(?:(?:pint|quart) of ice cream|ice cream (?:half pint|pint|quart))$/.test(s) &&
+          (!/^[大小](?:虾|蝦|吃|\s*shrimp\s*串)|^(?:大|小)$/i.test(s) ||
           /^[大小][虾蝦](?:[炒抄吵]饭|[捞老佬]面|米粉|炒面|芙蓉蛋)$/.test(s))) {
         size = /大|large|quart/.test(spec[0]) ? '大' : '小';
         s = s.replace(spec[0],'');
@@ -317,7 +324,8 @@
       var strong = !partial && !broad && !doubtful && ids.length === 1 &&
         !/(?:burger|steak)\s+(?:and|&)\s+(?:french\s+)?fries/i.test(p.raw) &&
         !/^(?:egg drop|(?:beef|chicken|shrimp|pork) broc)$/.test(p.raw) &&
-        (explicit || !/^(?:chef|combo|meal|ice)$/.test(item.group)) &&
+        (explicit || !/^(?:chef|combo|meal|ice)$/.test(item.group) ||
+          item.group === 'ice' && actions[ids[0]].opt >= 0 && /\bice cream\b/.test(p.term)) &&
         !(p.term === 'teriyaki' || p.term === '鸡串' || p.term === '虾串');
       var choices = {ids:ids, qty:p.qty, size:p.size, servings:/份|order/.test(p.unit), actions:actions,
         name:partial ? p.term : ''};

@@ -315,7 +315,7 @@
         pump();
       }
       try {
-        var uncertain = job.part.uncertain || job.part.role === 'background';
+        var uncertain = job.part.uncertain || job.part.reviewOnly || job.part.role === 'background';
         if (job.part.chatter || uncertain) {
           received(null, {text:job.text, actions:[], unmatched:uncertain ? [job.text] : []});
         } else {

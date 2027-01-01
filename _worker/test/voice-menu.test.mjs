@@ -458,3 +458,81 @@ test('a literal name stays separate from a guess, with complete packaging and po
   q.text('Plain rice',false);
   assert.deepEqual(q.state().actions.map(a=>a.id),['side:0']);
 });
+
+// English transcripts collected separately from the bilingual short-name
+// fixtures. Only the four decisions below depend on a model recommendation.
+// Empty replies exercise the real menu parser and protections on every turn.
+const englishOrders = JSON.parse(read('./english-orders.json'));
+const englishDecisions = {
+  'two large kung pow chickens':['ck:6',2,1],
+  'large pepper stake':['beef:2',1,1],
+  'Shrimp egg foo young':['efy:4',1,-1],
+  'Two orders of chicken lo mein':['lm:3',2,-1]
+};
+for (const [phrases, expected] of englishOrders) {
+  test('English order / ' + phrases.join(' / '), () => {
+    const {q,requests} = reviewSession(englishDecisions);
+    for (const [i,phrase] of phrases.entries()) {
+      if (i) {
+        const s = q.state();
+        assert(q.adopt(s.actions,s.focusKey,s.unknown,s.repeats,s.blocked));
+      }
+      q.text(phrase,false);
+    }
+    assert.equal(requests.length,phrases.length);
+    const s = q.state();
+    assert.equal(s.errors.length,0);
+    assert.deepEqual(s.actions.map(a=>[a.id,a.qty,a.opt]),expected ? [expected] : []);
+    if (expected) {
+      assert.equal(s.unknown.length+s.repeats.length+s.sodas.length,0);
+      assert.equal(s.actions[0].zh + s.actions[0].en,'');
+      assert.equal(s.actions[0].op,'add');
+    }
+    q.close();
+  });
+}
+
+test('one polite question may contain a whole English order and retains the spoken transcript', () => {
+  const original = 'Hi, can I get a chicken wings platter with fries, two large cheese fries, one small shrimp fried rice, and two Cokes, please?';
+  const {q,requests} = reviewSession({});
+  q.text(original,false);
+  const s = q.state();
+  assert.equal(requests.length,1);
+  assert.equal(s.history[0].text,original);
+  assert.equal(s.unknown.length+s.repeats.length+s.sodas.length+s.errors.length,0);
+  assert.deepEqual(s.actions.map(a=>[a.id,a.qty,a.opt]),[
+    ['platter:0',1,2],['app:8',2,1],['fr:5',1,0],['drink:0',2,0]
+  ]);
+});
+
+test('English questions, allergy lists and negatives cannot leak into additions after a pause', () => {
+  for (const text of ['Cheese fries?', 'A large cheese fry?', 'Ten chicken wings?', 'Five chicken wings with ketchup?',
+    'How much for spring rolls, two shrimp rolls and a Coke', 'I am allergic to lobster, shrimp rolls, and egg rolls',
+    "I don't want shrimp rolls, two Cokes.", 'Hi, I do not want egg rolls, two Cokes.',
+    'Could I get the price of chicken wings, a Coke and fries?']) {
+    const {q,requests} = reviewSession({[text]:['app:8',1,1]});
+    q.text(text,false);
+    const s = q.state();
+    assert.equal(requests.length,1,text);
+    assert.equal(s.actions.length+s.sodas.length+s.errors.length,0,text);
+    assert.equal(s.unknown.length,1,text);
+  }
+  for (const text of ['Can I get one Coke. Two shrimp rolls?', 'How much for soup, two rolls? One Coke.']) {
+    const s = reviewed(text).state();
+    assert.deepEqual(s.actions.map(a=>a.id),['drink:0'],text);
+    assert.equal(s.unknown.length,1,text);
+  }
+});
+
+test('an English pack must exist, and "both" cannot change just the last of two dishes', () => {
+  for (const text of ['Can I get six-piece steamed dumplings?', 'Nine-piece fried dumplings',
+    'Two orders of the nine-piece fried dumplings']) {
+    assert.equal(reviewed(text).state().actions.length,0,text);
+  }
+  const {q}=reviewSession({});
+  q.text('One chicken wings platter, one rib tips platter',false);
+  assert.equal(q.state().actions.length,2);
+  q.text('Both with pork fried rice.',false);
+  assert.deepEqual(q.state().actions.map(a=>a.opt),[-1,-1]);
+  assert(q.state().unknown.length>0);
+});

@@ -86,7 +86,9 @@
   function platterChange(menu, lines, target, value, unresolved, blocked) {
     if (!Array.isArray(lines) || !lines.length) return;
     var line = typeof target === 'number' && target % 1 === 0 && lines[target];
-    if (line && line.id && !/^platter:/.test(line.id)) return;
+    if (line && line.id && !/^(platter|kids):/.test(line.id)) return;
+    var kids = line && /^kids:/.test(line.id);
+    if (kids && (!line.pending || !/^(?:with |配)/.test(value))) return;
     var prefix = /^(?:(?:(?:改|换|变)[成为]?|要)?\s*(?:拼盘)?\s*(?:搭配|配上?)|(?:(?:change|switch|make)\s+(?:to\s+)?)?(?:a\s+)?(?:platter\s+)?with\s+)\s*/.exec(value);
     if (!prefix && (!line || !line.pending)) return;
     if (/(?:再加|再来|再要|另加|另外|\b(?:another|plus|add)\b)/.test(value)) return;
@@ -99,13 +101,13 @@
       return;
     }
     var current = identify(menu, line);
-    if (!current || !/^platter:/.test(current.id)) return;
+    if (!current || !/^(platter|kids):/.test(current.id)) return;
     var key = sideKey(side), matches = [];
     current.item.o.forEach(function (o, i) {
       var label = /^(?:\d+\s*串)?配(\S+)(?:\s+(.+))?$/.exec(o.l);
       if (!label) return;
       var en = label[2] || '';
-      var full = en.replace('F.R.', 'Fried Rice').replace('L.M.', 'Lo Mein');
+      var full = en.replace('F.R.', 'Fried Rice').replace('L.M.', 'Lo Mein').replace(/^FR$/, 'Fried Rice');
       if (key && (key === sideKey(label[1]) || key === sideKey(en) || key === sideKey(full))) matches.push(i);
     });
     // A bare dish after an unfinished platter could be a separate order.
@@ -156,6 +158,10 @@
     value = value.replace(reference, function () { references++; return ' '; })
       .replace(/^[\s,，、]+|[\s,，、]+$/g, '');
     var unresolved = {text:text, actions:[], unmatched:[text]};
+    if (/^(?:both with |make (?:them|those) (?:small|large)$)/.test(value)) {
+      if (blocked || !lines || lines.length !== 1 || focus !== 0 || lines[0].n !== 2) return unresolved;
+      value = value.replace(/^both /,'').replace(/^make (?:them|those) /,'make ');
+    }
     var cheeseSide = /^(?:配\s*(?:芝士薯[条條]|cheese\s+fries|七\s*five)|with\s+cheese\s+fries)$/.test(value);
     if (cheeseSide || /^(?:(?:with|add)\s+cheese|加上?\s*(?:芝士|cheese|奶酪|起司))$/.test(value)) {
       if (blocked || references > 1 || !Array.isArray(lines) || typeof focus !== 'number' ||
