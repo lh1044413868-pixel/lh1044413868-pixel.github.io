@@ -101,7 +101,15 @@
       pos += 2;
       return pos === view.byteLength;
     });
-    return { write: write, wav: function () { return wave(view, pos); } };
+    return { write: write, wav: function () {
+      if (win.WcwNoise && RATE === 16000) {
+        // Only on stop, before building the single upload. If filtering is
+        // unavailable, keep the complete recording for the normal AI path.
+        try { win.WcwNoise(new Int16Array(view.buffer,44,(pos - 44) / 2)); }
+        catch (ignore) {}
+      }
+      return wave(view, pos);
+    } };
   }
 
   // Estimate the background from the lower sixth of recent 20 ms windows.

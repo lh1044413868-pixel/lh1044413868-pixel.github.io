@@ -7,7 +7,7 @@
   var local = common ? require('./local-order.js') : window.WcwLocal;
   var focus = common ? require('./voice-focus.js') : window.WcwFocus;
   var spoken = common ? require('./spoken.js') : window.WcwSpoken;
-  var chatter = /^(?:你好|喂|好的?|好嘞|可以了|对的?|对吧|没错|谢谢你?|就这些|稍等一下|hello|hi|ok(?:ay)?|please|thanks?|thank you|that['’]?s (?:it|all)|yes|correct|right)[！!。,.，\s?？]*$/i;
+  var chatter = /^(?:你好|喂|好的?|好嘞|可以了|对的?|对吧|没错|谢谢你?|就这些|稍等一下|hello|hi|ok(?:ay)?|please|thanks?|thank you|(?:and )?that(?:['’]?s (?:it|all|everything)|['’]ll be all)(?: for (?:me|us|today))?|yes|correct|right)[！!。,.，\s?？]*$/i;
   var correction = /^(?:(?:好[的]?|不对|不是|actually|sorry|okay|ok|no)[,，\s]+)?(?:只要|就要|改为|改成|改到|换成|一共|总共|(?:just|only|make (?:it|that)|change (?:it|that) to)\s+)\s*(.+)$/i;
   var namedTotal = /^([^，,。.?？]+?)(?:改成|改为|改到|只要|就要|一共|总共)\s*([零一二两三四五六七八九十\d]{1,3}\s*[个份瓶杯听罐只碗盒]?)$/;
   var count = /^(?:[一二两三四五六七八九十\d]|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b)/i;
@@ -125,7 +125,14 @@
   // Strip the framing of explicit orders before punctuation splitting.
   // The queue retains the original transcript. A bare question or a list
   // under a negation must not become separate, affirmative menu requests.
-  var request = /^(?:(?:hi|hello|hey|okay|ok)[,，\s]+)?(?:please\s+)?(?:(?:can|could|may) (?:i|we) (?:please )?(?:get|have|do|order|take)|(?:let me|lemme) (?:get|have)|(?:i|we)(?:['’]ll| will) (?:take|have|get|do)|(?:i|we)(?:['’]d| would) like(?: to order)?|give me|i want)\s+/i;
+  var request = /^(?:(?:hi|hello|hey|okay|ok)[,，\s]+)?(?:please\s+)?(?:(?:can|could|may) (?:i|we) (?:please )?(?:get|have|do|order|take)|(?:can|could) you (?:please )?(?:get|give) (?:me|us)|(?:let me|lemme) (?:get|have)|(?:i|we)(?:['’]ll| will) (?:take|have|get|do)|(?:i|we)(?:['’]d| would) like(?: to order)?|give me|i want)\s+/i;
+  // An offer, a read-back, or a list of things to avoid may arrive without
+  // a question mark. Keep even the last item under the same speech act.
+  var offer = /\b(?:would you (?:like|want)|did you (?:say|want|ask for|order)|do you (?:want|need)|are you (?:getting|ordering)|what about|how about)\b/i;
+  var declined = /\b(?:(?:can['’]?t|cannot|can not|shouldn['’]?t|mustn['’]?t) (?:have|eat|drink|take)|would(?:n['’]?t| not) (?:like|want)|(?:we['’]re|we are|you['’]re|you are|ran|run) out of|sold out|scratch (?!that\b|it\b)\w+)\b/i;
+  function reviewList(s) {
+    return offer.test(s) || declined.test(s);
+  }
   var nonOrder = /\b(?:how much|how many|what(?:['’]s| is| are)|do you (?:have|sell|offer)|are you out|is there|are there|does (?:that|it|this)|available|price|cost|allerg\w*|intoleran\w*|(?:can['’]?t|cannot) eat|if|whether|or|instead|correct|right)\b/i;
   var exclusion = /^(?:(?:i|we)\s+)?(?:don['’]?t|do not|didn['’]?t|never|not|no(?! (?:salt|ice|pepper|onions?|ketchup|sauce|cheese|sugar)\b)|without|hold|cancel|remove|skip)\b/i;
   var packNumber = '(?:[1-9]\\d?|four|eight|ten|twenty[ -](?:one|three))';
@@ -145,7 +152,13 @@
     if (nonOrder.test(part) || /[?？]/.test(part) || exclusion.test(part)) return part;
     // Quantities and order units stay intact. Only unwrap the articles
     // and unit words around a named dish, never an omitted size.
-    return part.replace(/^(and )?(?:an?|the) (?=[a-z0-9])/i,'$1')
+    return part.replace(/^(?:and )?then /i,'')
+      .replace(/ and then (?=(?:an?|one|two|three|four|five|six|[1-9]\d?) )/ig,' and ')
+      .replace(/^just (?=an? )/i,'')
+      .replace(/^(and )?(?:an?|the) (?=[a-z0-9])/i,'$1')
+      .replace(/ and (that.+)$/i,function (tail, end) {return chatter.test(end) ? '' : tail;})
+      .replace(/\b(small|large) (?:french )?fry(?= and |$)/ig,'$1 fries')
+      .replace(/\b(cheese ?burger|cheese ?steak)s(?= and |$)/ig,'$1')
       .replace(/^([1-9]\d?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve) (small|large) (orders? of) /i,'$1 $3 $2 ')
       .replace(/^(small|large) orders? of /i,'$1 ')
       .replace(/^(pint|quart) of (?!ice cream\b)/i,'$1 ')
@@ -161,6 +174,35 @@
       .replace(prefixPack,'$1$3 $2 pieces')
       .replace(/\b(pieces?)\.$/i,'$1');
   }
+  // A separately sized order of fries can be recovered even when the other
+  // product is absent from our menu. A side in a meal has no separate size.
+  function separateFries(s) {
+    if (!/\b(?:small|large) (?:cheese |french )?fries\b/i.test(s) ||
+        nonOrder.test(s) || exclusion.test(s) || /[?？]|\b(?:not|without|with|extra|no|hold|add|change|make|platter|combo|kids|meal|cancel|remove|skip|except|don['’]?t)\b/i.test(s)) return;
+    var pair = s.split(/ and /i);
+    if (pair.length !== 2) return;
+    var fries = /^(?:(?:a|one|two|three|four|five|six|[1-9]\d?) )?(?:small|large) (?:cheese |french )?fries$/i;
+    if (fries.test(pair[1]) && /(?:burger|sandwich|wrap)s?$/i.test(pair[0]) ||
+        fries.test(pair[0]) && /^(?:an?|one|two|three|four|five|six|[1-9]\d?) (?!small$|large$|of\b|with\b)/i.test(pair[1])) {
+      return pair.map(englishPart);
+    }
+  }
+  // A clipped "Sprite" sometimes arrives as "right". Only offer a choice
+  // in an otherwise clear menu list. A final "right" may be a read-back.
+  function possibleSprite(index, clean) {
+    if (!index || clean.length > 500 || !/(?:^|[,，.。]\s*)right\s*[,，.。]/i.test(clean) || /[?？]/.test(clean)) return;
+    var items = clean.split(/\s*[,，.。]\s*/), found = 0, drink = false;
+    if (items.length < 4) return;
+    for (var i = 0; i < items.length; i++) {
+      if (/^right$/i.test(items[i])) { found++; continue; }
+      var match = index.lookup(items[i],true);
+      var id = match && match.strong ? match.choices.ids[0] : local.drinkId(items[i]);
+      if (!id || id === 'drink:1') return;
+      if (/^drink:/.test(id)) drink = true;
+    }
+    var sprite = found === 1 && drink && index.lookup('Sprite',true);
+    return sprite && sprite.strong && sprite.choices;
+  }
   function split(text, turns, menu) {
     var segments = [], multi = turns && turns.length > 1;
     var index = menuIndex(menu);
@@ -175,19 +217,20 @@
       }
       // Restrict an English question or denial to its own sentence. Keep
       // abbreviations, decimal amounts, and ordinary interrupted names intact.
-      if (/[a-z]/i.test(raw) && (/[?？]/.test(raw) || nonOrder.test(raw) || exclusion.test(raw) ||
+      var drinkChoice = role !== 'staff' && !multi && possibleSprite(index,trimPhrase(raw));
+      if (/[a-z]/i.test(raw) && (/[?？]/.test(raw) || reviewList(raw) || nonOrder.test(raw) || exclusion.test(raw) ||
           /\b(?:don['’]?t|do not|didn['’]?t|never)\b/i.test(raw))) {
         var start = 0, mark = /[?？!！。;；]|[.](?=\s)/g, stop;
         while ((stop = mark.exec(raw))) {
           if (stop[0] === '.' && /\b[a-z]$/i.test(raw.slice(start, stop.index))) continue;
-          sentence(raw.slice(start,mark.lastIndex).trim(),role,turnIndex);
+          sentence(raw.slice(start,mark.lastIndex).trim(),role,turnIndex,drinkChoice);
           start = mark.lastIndex;
         }
         raw = raw.slice(start).trim();
       }
-      sentence(raw,role,turnIndex);
+      sentence(raw,role,turnIndex,drinkChoice);
     });
-    function sentence(raw,role,turnIndex) {
+    function sentence(raw,role,turnIndex,drinkChoice) {
       if (!raw) return;
       var clean = trimPhrase(raw);
       if (role && /^(?:再[，,。\s]*){2,}$/.test(clean)) {
@@ -196,7 +239,8 @@
       }
       // A comma is not a new affirmative sentence after "how much for",
       // "I'm allergic to", or "I don't want".
-      if (/[a-z]/i.test(raw) && /[,，]/.test(raw) &&
+      if (role !== 'staff') raw = raw.replace(/\b(no|actually|sorry)[,，]\s*(?=make (?:it|that) (?:[1-9]\d?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b)/ig,'$1 ');
+      if (reviewList(raw) || !drinkChoice && /[a-z]/i.test(raw) && /[,，]/.test(raw) &&
           (nonOrder.test(raw) || exclusion.test(raw.replace(/^(?:hi|hey|hello|please|okay|ok)[,\s]+/i,'')) ||
            /\b(?:don['’]?t|do not|didn['’]?t|never)\b/i.test(raw)) &&
           !/\b(?:right|correct)[?？]$/i.test(raw)) {
@@ -212,15 +256,28 @@
       var unclear = /\[听不清\]/;
       var fixed = index && index.repair(raw);
       // The possessive in "Tso's." is a sentence end, not an initial.
-      var transcript = raw.replace(/(['’]s|b-b-q)\.(?=\s+[a-z])/gi,'$1。');
+      var transcript = raw.replace(/(['’]s|b-b-q)\.(?=\s+[a-z])/gi,'$1。')
+        // Keep a spoken sauce list on its wings. A paused "barbecue" in
+        // this list cannot independently mean another BBQ wing platter.
+        .replace(/\bwings? (?:tossed )?(?:with|in) (?:[a-z-]+,\s*){1,4}(?:and )?[a-z-]+ sauces?\b/ig,
+          function (list) {return list.replace(/,\s*/g,' ');});
       var pieces = fixed ? [fixed] : !unclear.test(raw) && (correction.test(clean) || namedTotal.test(clean)) ? [clean] : clauses.split(transcript);
       if (index && pieces.length > 1) pieces = index.join(joinSizes(menu,index,pieces));
       pieces.forEach(function (s,i) {
+        if (drinkChoice && /^right$/i.test(s)) {
+          segments.push({text:s, role:role, turn:turnIndex, reviewOnly:true, choices:drinkChoice});
+          return;
+        }
         if (unclear.test(s)) {
           segments.push({text:s, role:role, uncertain:true});
           return;
         }
         if (role !== 'staff') s = englishPart(s);
+        if (/\bwings (?:tossed )?(?:with|in) .*\bsauces?\b/i.test(s) && !count.test(s) &&
+            !/\b(?:order|platter|kids|combo)\b/i.test(s)) {
+          segments.push({text:s, role:role, turn:turnIndex, reviewOnly:true, multi:!!multi});
+          return;
+        }
         if (/[a-z]/i.test(s) && /[?？]$/.test(s) && !chatter.test(s) &&
             !/\b(?:right|correct)[?？]$|^(?:can|could|would) you (?:make|change|switch|remove)\b/i.test(s)) {
           segments.push({text:s, role:role, turn:turnIndex, multi:!!multi, reviewOnly:true});
@@ -230,7 +287,7 @@
         var separate = !!(index && i && tail !== s && (index.lookup(tail,true) ||
           /^(?:baby|jumbo) shrimps?$/i.test(tail)));
         if (separate) s = tail;
-        var order = index && !suggestion(s) && index.list(s);
+        var order = index && !suggestion(s) && (index.list(s) || role !== 'staff' && separateFries(s));
         (order || [s]).forEach(function (phrase,n) {
           var part = {text:phrase, role:role, chatter:chatter.test(phrase), multi:!!multi, turn:turnIndex};
           if (separate || n) part.newDish = true;
@@ -259,6 +316,19 @@
   }
   function parse(menu, ctx, input) {
     var clean = trimPhrase(input);
+    var amount = /^(?:(?:actually|sorry|no)[,，\s]+)?(?:make (?:it|that)|change (?:it|that) to) ([1-9]\d?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?: (?:of (?:those|them)|in total|total))?$/i.exec(clean);
+    if (amount) {
+      if (!ctx.canRecount) return {text:input, actions:[], unmatched:[input]};
+      var number = Number(amount[1]) || 'zero one two three four five six seven eight nine ten eleven twelve'.split(' ').indexOf(amount[1].toLowerCase());
+      var current = ctx.lines[ctx.focus];
+      return {text:input, actions:[], unmatched:[], recount:{target:ctx.focus, id:current.id, qty:number, opt:-1, old:current.n}};
+    }
+    var one = /^(?:the )?(large|small) one$/i.exec(clean);
+    if (one) {
+      if (!ctx.canRecount || !ctx.lines[ctx.focus].pending || ctx.lines[ctx.focus].n !== 1)
+        return {text:input, actions:[], unmatched:[input]};
+      return focus.parse(menu,ctx.lines,ctx.focus,one[1]);
+    }
     var pair = portions(menu,input,clean);
     if (pair) return pair;
     var pack = packWings(menu,ctx,clean,input);
@@ -292,6 +362,8 @@
           return {text:input, actions:[], unmatched:[], recount:{target:t, id:dish.id, qty:dish.qty, opt:dish.opt, old:line.n}};
         }
         if (ctx.lines.some(function (l) { return l.id === dish.id; })) return {text:input,actions:[],unmatched:[input]};
+        if (!ctx.lines.length && !ctx.blocked && !ctx.sodas && /^just /i.test(clean))
+          return {text:input, actions:[dish], unmatched:[]};
       }
     }
     // A named condiment read-back can follow the same request in English.

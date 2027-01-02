@@ -536,3 +536,139 @@ test('an English pack must exist, and "both" cannot change just the last of two 
   assert.deepEqual(q.state().actions.map(a=>a.opt),[-1,-1]);
   assert(q.state().unknown.length>0);
 });
+
+test('English counter orders keep counts, distinguish cheese fries, and stop at a closing phrase', () => {
+  for (const [text,expected] of [
+    ['Can you get me a small fry, two cheeseburgers and a Coke?', [['app:7',1,0],['steak:0',2,0],['drink:0',1,0]]],
+    ['I’ll do a cheeseburger, a large fry and then a Sprite. That’s everything for me.', [['steak:0',1,0],['app:7',1,1],['drink:1',1,0]]],
+    ['One large cheese fry and one small fry, then a Pepsi.', [['app:8',1,1],['app:7',1,0],['drink:5',1,0]]],
+    ['Just a cheeseburger and that’s it.', [['steak:0',1,0]]],
+    ['And then two cheese burgers please.', [['steak:0',2,0]]],
+    ['Just one fruit punch.', [['drink:10',1,0]]],
+    ['That’s everything, thanks.', []]
+  ]) {
+    const {q,requests}=reviewSession({});
+    q.text(text,false);
+    const s=q.state();
+    assert.equal(requests.length,1,text);
+    assert.equal(s.history[0].text,text);
+    assert.equal(s.errors.length+s.unknown.length+s.repeats.length+s.sodas.length,0,text);
+    assert.deepEqual(s.actions.map(a=>[a.id,a.qty,a.opt]),expected,text);
+  }
+});
+
+test('a total replaces the only recent spoken quantity, never adds a second row or assumes a size', () => {
+  for (const [first,second,id,qty,opt] of [
+    ['One cheeseburger','Make that two','steak:0',2,0],
+    ['Can I get an iced tea?', 'Actually, make that three.','drink:6',3,0],
+    ['A cheese fry','Make it two','app:8',2,-1],
+    ['Two large fries','Make that one','app:7',1,1],
+    ['One order of shrimp fried rice','The large one','fr:5',1,1],
+    ['One Coke. No, make that two.',null,'drink:0',2,0],
+    ['I’ll have a large fry, actually, make that three.',null,'app:7',3,1]
+  ]) {
+    const {q,requests}=reviewSession({'One cheeseburger':['steak:0',1,0]});
+    q.text(first,false);
+    if (second) {
+      const s=q.state();
+      assert(q.adopt(s.actions,s.focusKey,s.unknown,s.repeats,s.blocked));
+      q.text(second,false);
+    }
+    const end=q.state();
+    assert.equal(requests.length,second?2:1,first);
+    assert.equal(end.errors.length+end.unknown.length+end.repeats.length,0,first);
+    assert.deepEqual(end.actions.map(a=>[a.op,a.id,a.qty,a.opt]),[['add',id,qty,opt]],first);
+  }
+});
+
+test('unnamed totals cannot overwrite a manual tap, a correction, an ambiguous row or an older turn', () => {
+  for (const [first,change,edit] of [
+    ['One Coke, one Sprite','Make it two'], ['A cheeseburger','Make that two',true],
+    ['Two cheese fries','The large one'], ['One large fries','Make that 100'],
+    ['One large fries','Make that two?'], [null,'Make that two']
+  ]) {
+    const {q}=reviewSession({});
+    if (first) q.text(first,false);
+    else q.manual({op:'add',target:-1,id:'app:7',qty:1,opt:1,zh:'',en:''});
+    const s=q.state();
+    const before=structuredClone(s.actions);
+    if (edit) before[0].corrected=true;
+    assert(q.adopt(before,s.focusKey,s.unknown,s.repeats,s.blocked));
+    q.text(change,false);
+    const end=q.state();
+    assert.deepEqual(end.actions,before,change);
+    assert.equal(end.unknown.length,1,change);
+  }
+});
+
+test('an offer, unavailable stock or a dietary restriction scopes the entire list, not the next order', () => {
+  for (const phrase of [
+    'I wouldn’t like fries, a Coke and ice cream', 'We are out of egg rolls, fries and Coke',
+    'My son cannot have milk, ice cream and cheese fries', 'Scratch the fries, a Coke and ice cream',
+    'Would you like two burgers, fries and a Coke', 'Did you say fries, egg rolls and a Sprite',
+    'How about a cheeseburger, two fries and a Sprite', 'My friend can’t drink tea, Coke or Sprite'
+  ]) {
+    const {q,requests}=reviewSession({[phrase]:['app:8',2,1]});
+    q.text(phrase+'. I’ll take one water.',false);
+    const s=q.state();
+    assert.equal(requests.length,1);
+    assert.equal(s.unknown.length,1,phrase);
+    assert.deepEqual(s.actions.map(a=>a.id),['drink:3'],phrase);
+  }
+});
+
+test('an unsupported product cannot turn into steak or erase a separately sized order of fries', () => {
+  for(const [text,qty] of [
+    ['Two lab burgers and a large fries.',1],
+    ['A double cheeseburger and a large fry.',1],
+    ['Give me two large fries and an apple pie.',2]
+  ]) {
+    const {q,requests}=reviewSession({'Two lab burgers':['steak:1',2,0],'double cheeseburger':['steak:0',1,0]});
+    q.text(text,false);
+    const s=q.state();
+    assert.equal(requests[0].reviewParts.length,2,text);
+    assert.equal(s.unknown.length,1,text);
+    assert.deepEqual(s.actions.map(a=>[a.id,a.qty,a.opt]),[['app:7',qty,1]],text);
+  }
+});
+
+test('modifiers do not license a different soup or a second wing platter', () => {
+  const cloud={actions:[{op:'add',target:-1,id:'soup:6',qty:1,opt:-1,zh:'加面包丁',en:'with croutons'}],
+    unmatched:[],ideas:[]};
+  const m=names.matcher.resolve('Tomato soup with croutons',cloud,{actions:[],unmatched:['tomato soup']});
+  assert.equal(m.actions.length,0);
+  const {q}=reviewSession({'barbecue':['platter:11',1,-1]});
+  q.text('Chicken wings with buffalo, barbecue, and spicy sauces, and a Coke.',false);
+  const s=q.state();
+  assert.deepEqual(s.actions.map(a=>a.id),['drink:0']);
+  assert.equal(s.unknown.length,1);
+  assert.match(s.unknown[0].text,/buffalo.*barbecue.*spicy sauces/);
+});
+
+test('a possible clipped Sprite in a menu list requires a tap and cannot change the other items', () => {
+  for (const text of ['Coke, water, right, Pepsi.', 'Right. Coke. Water. Pepsi.']) {
+    const {q,requests}=reviewSession({right:['drink:1',1,0],Right:['drink:1',1,0]});
+    q.text(text,false);
+    const s=q.state();
+    assert.equal(requests.length,1);
+    assert.deepEqual(s.actions.map(x=>x.id),['drink:0','drink:3','drink:5']);
+    assert.equal(s.unknown.length,1);
+    assert.deepEqual(s.unknown[0].choices.ids,['drink:1']);
+    assert.equal(s.unknown[0].single,'');
+    assert.equal(s.history[0].text,text);
+  }
+  for (const text of ['Right.', 'Coke, water, Pepsi, right?', 'No Coke, water, right, Pepsi.',
+    'Would you like Coke, water, right, Pepsi?']) {
+    const {q}=reviewSession({});
+    q.text(text,false);
+    assert.equal(q.state().actions.length,0,text);
+    assert(!q.state().unknown.some(x=>x.choices && x.choices.ids.includes('drink:1')),text);
+  }
+});
+
+test('a literal chicken tender stays on chicken fingers even when a skewer is suggested', () => {
+  const {q}=reviewSession({'Chicken tender':['app:11',1,0]});
+  q.text('Chicken tender.',false);
+  assert.deepEqual(q.state().actions.map(a=>[a.id,a.qty,a.opt]),[['platter:8',1,-1]]);
+  assert.equal(q.state().unknown.length,0);
+});

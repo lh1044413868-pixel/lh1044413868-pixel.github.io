@@ -445,6 +445,7 @@
             var literal = index.lookup(text,true);
             if (literal && literal.strong && literal.choices.ids[0] === known.actions[0].id &&
                 (book.item(known.actions[0].id).zh === literal.part.raw ||
+                 /^chicken (?:tender|finger)$/.test(literal.part.term) && known.actions[0].id === 'platter:8' ||
                  literal.part.term === 'plain rice' && book.item(known.actions[0].id).en === 'White Rice')) return known;
             var conflict = suggest(text,[known.actions[0].id,ai[0].id]);
             if (conflict) return question(text,conflict);
@@ -453,6 +454,14 @@
         return known;
       }
       if (!cloud || !ai.length) return question(text,suggest(text,suggestions));
+      // Extra instructions must not bypass the short-name check. For
+      // example, "tomato soup with ... " does not identify a seafood soup.
+      var head = /^(.+?\b(?:soup|burgers?))\s+(?:with|topped|served|plus|without)\b/i.exec(text);
+      if (head && ai.some(function (a) {return a.op === 'add' && /^(soup|steak):/.test(a.id);})) {
+        var candidates = hints(head[1]);
+        if (ai.some(function (a) {return a.op === 'add' && /^(soup|steak):/.test(a.id) &&
+            candidates.indexOf(a.id) < 0;})) return question(text,suggest(head[1],candidates));
+      }
       // When the model proposes a dish for an approximate or novel short
       // name, require an explicit choice. Never turn "no X" into X.
       if (ai.some(function (a) { return a.op === 'add'; }) &&

@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import limits from '../../voice-limits.js';
 
 const source = readFileSync(new URL('../../recorder.js', import.meta.url), 'utf8');
+const noiseSource = readFileSync(new URL('../../voice-noise.js', import.meta.url), 'utf8');
 
 async function start({ legacy = false, wait = false, ext = 'webm', preferPcm, audio = 'webkit' } = {}) {
   const win = new EventTarget();
@@ -50,6 +51,7 @@ async function start({ legacy = false, wait = false, ext = 'webm', preferPcm, au
       emit(text) { this.ondataavailable({ data: new Blob([text], { type: 'audio/' + ext }) }); }
     };
   }
+  runInNewContext(noiseSource, {window:win});
   runInNewContext(source, {
     window: win, Blob,
     setTimeout(fn, ms) { timers.set(++timer, { fn, ms }); return timer; },
@@ -230,5 +232,62 @@ test('phone mode falls back to the native encoder if Web Audio is absent or cann
     assert.deepEqual(r.events, ['ready', 'audio']);
     assert.equal(r.files[0].args, 2);
     assert.equal(r.files[0].name, 'order.webm');
+  }
+});
+
+test('PCM filtering runs once on stop and cannot suppress the original upload on error', async () => {
+  for (const legacy of [true,false]) {
+    const r=await start({legacy,preferPcm:true});
+    let calls=0, size=0;
+    r.win.WcwNoise=samples=>{
+      calls++;
+      size=samples.length;
+      if (legacy) throw new Error('filter unavailable');
+      samples[0]=123;
+    };
+    r.feed(2,.25);
+    r.feed(2,0);
+    r.feed(2,-.25);
+    assert.equal(calls,0);
+    r.control.stop();
+    assert.equal(calls,1);
+    assert.equal(size,96000);
+    assert.equal(r.files.length,1);
+    const wav=Buffer.from(await r.files[0].blob.arrayBuffer());
+    assert.equal(wav.readUInt32LE(40),192000);
+    assert.equal(wav.readInt16LE(44),legacy ? 8192 : 123);
+    assert.equal(wav.readInt16LE(wav.length-2),-8192);
+  }
+});
+
+test('steady room noise is reduced without shifting voiced passages or trimming the tail', () => {
+  const win={};
+  runInNewContext(noiseSource,{window:win});
+  let seed=11;
+  const samples=Int16Array.from({length:16000*6+79},(_,i)=>{
+    seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+    const tone=i%16000<8000 ? 0 : 8600*Math.sin(2*Math.PI*375*i/16000);
+    return Math.round(tone+(seed/4294967296-.5)*1400);
+  });
+  const original=samples.slice();
+  assert(win.WcwNoise(samples));
+  const power=(s,i)=>s.slice(i,i+6000).reduce((n,x)=>n+x*x,0);
+  for (let i=0;i<96000;i+=16000) {
+    assert(power(samples,i+1000)<power(original,i+1000)*.6);
+    assert(power(samples,i+9000)>power(original,i+9000)*.85);
+    assert(samples[i+9035]<-5500);
+  }
+  assert.deepEqual(samples.slice(-79),original.slice(-79));
+});
+
+test('short words, long takes, quiet recordings and continuous noise are byte-for-byte unchanged', () => {
+  const win={};
+  runInNewContext(noiseSource,{window:win});
+  for (const [sec,noise,voice] of [[1,500,9000],[21,500,9000],[7,5,9000],[7,500,0],[7,0,0]]) {
+    const data=Int16Array.from({length:sec*16000},(_,i)=>
+      (i%2?noise:-noise)+(i%16000<8000?0:voice*Math.sin(i/11)));
+    const original=data.slice();
+    assert.equal(win.WcwNoise(data),false);
+    assert.deepEqual(data,original);
   }
 });

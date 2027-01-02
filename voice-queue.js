@@ -70,6 +70,19 @@
         ctx.sodaFocus = view.sodaFocus;
       }
       if (view.blocked) { ctx.blocked = true; ctx.focus = -1; }
+      // An unnamed new total must refer to one unedited, immediately
+      // preceding spoken addition. Never infer it from the original ticket.
+      var single = view.single, a = view.actions[0];
+      if (single && !job.manual && !job.part.uncertain && !job.part.newDish &&
+          !view.unknown.length && !view.repeats.length && !view.sodas.length &&
+          ctx.focus === 0 && ctx.lines.length === 1 && view.actions.length === 1 &&
+          a.key === single.key && a.id === single.id && a.qty === single.qty && a.opt === single.opt &&
+          !a.corrected && !a.optionChosen && !!a.remember === single.remember && !a.zh && !a.en &&
+          single.role === (job.part.role || '') && job.created - single.created <= 35000 &&
+          (single.number === job.number ? single.turn === job.part.turn :
+           single.number + 1 === job.number && !job.part.multi && !single.multi)) {
+        ctx.canRecount = true;
+      }
       // Only the immediately preceding question or inference can continue.
       // Carry it through a checkpoint, but never across a different speaker,
       // a manual tap, or a gap in the recordings.
@@ -178,6 +191,14 @@
       view.recent = recent;
       view.actions = next.actions;
       view.focusKey = next.focusKey;
+      view.single = null;
+      if (!job.manual && !job.part.stale && !job.part.uncertain && !original.length &&
+          role !== 'staff' && role !== 'background' && !unknown.length && !conflict &&
+          applied.length === 1 && applied[0].op === 'add' && next.actions.length === 1) {
+        view.single = {key:next.focusKey, id:applied[0].id, qty:applied[0].qty, opt:applied[0].opt,
+          remember:!!applied[0].remember, number:job.number, created:now, role:role || '',
+          turn:job.part.turn, multi:job.part.multi};
+      }
       if (result.soda) {
         var change = result.soda;
         var position = change.key ? view.sodas.map(function (s) { return s.key; }).indexOf(change.key) : -1;
@@ -317,7 +338,8 @@
       try {
         var uncertain = job.part.uncertain || job.part.reviewOnly || job.part.role === 'background';
         if (job.part.chatter || uncertain) {
-          received(null, {text:job.text, actions:[], unmatched:uncertain ? [job.text] : []});
+          received(null, {text:job.text, actions:[], unmatched:uncertain ? [job.text] : [],
+            nameChoices:job.part.reviewOnly && job.part.choices});
         } else {
           if (job.reviewed) {
             // A previous retry or even an earlier sentence in this recording
@@ -485,7 +507,7 @@
           !blocked && sameInference(prev,actions,focus) :
           !focus && unknown.some(function (u) { return u.key === prev.key && u.text === prev.text; }));
         seed = copy({actions:actions, focusKey:focus, unknown:unknown, repeats:repeats || view.repeats,
-          nameStart:keep ? prev : null,
+          nameStart:keep ? prev : null, single:view.single,
           sodas:view.sodas, sodaFocus:focus ? null : view.sodaFocus,
           recent:view.recent, blocked:typeof blocked === 'boolean' ? blocked : view.blocked});
         jobs = [];
